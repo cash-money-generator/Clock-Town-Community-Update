@@ -1,0 +1,21 @@
+[manifest]
+id = "mm_recomp_attack_all_npcs_mouse"
+version = "1.1.0"
+display_name = "Attack All NPCs: Mouse and Triggers"
+description = """
+Optional. Makes gas and brake follow how far you press the controller's triggers while driving, and lets you use the mouse buttons with the guns of Attack All NPCs: hold the right button to aim and the left one to fire. \
+Mouse aiming itself needs a mouse sensitivity above 0 in the game's settings. Only for Windows. It reads the triggers, and the two mouse buttons while the game's window is in front, and nothing else."""
+short_description = "Analog gas and brake, and mouse buttons for the guns."
+authors = [ "Unknown" ]
+game_id = "mm"
+minimum_recomp_version = "1.2.2"
+dependencies = [ "mm_recomp_attack_all_npcs:2.3.2" ]
+optional_dependencies = [ ]
+native_libraries = [ { name = "attack_all_npcs_mouse", funcs = [ "mouse_buttons_get", "triggers_get" ] } ]
+
+[inputs]
+elf_path = "build/mod.elf"
+mod_filename = "mm_recomp_attack_all_npcs_mouse"
+func_reference_syms_file = "Zelda64RecompSyms/mm.us.rev1.syms.toml"
+data_reference_syms_files = [ "Zelda64RecompSyms/mm.us.rev1.datasyms.toml", "Zelda64RecompSyms/mm.us.rev1.datasyms_static.toml" ]
+additional_files = [ ]

@@ -1,0 +1,3 @@
+use lib '.'; require './lib.pl'; require './tex.pl'; our(%P,%M,%X,$SAHUR); my($part,$out,$size,$cy,$yaw,$pitch,$roll)=@ARGV; do './sahur.dump'; %X=(%X,%{$SAHUR->{X}}); %M=(%M,%{$SAHUR->{M}});
+my @t=@{$SAHUR->{P}{$part}}; my($c,$s)=(cos$roll,sin$roll); my $f=$part=~/mask/?sub{my($x,$y,$z)=@{$_[0]};[$z,-$y,$x]}:sub{my($x,$y,$z)=@{$_[0]};[$y,$x,-$z]}; my $r=sub{my($x,$y,$z)=@{$f->($_[0])}; [$x*$c-$y*$s,$x*$s+$y*$c,$z]};
+@t=map{my $t=$_;[(map{my $q=$r->($_);[map{$_*.1}@$q]}@$t[0..2]),[map{$r->($_)}@{$t->[3]}],@$t[4..$#$t]]}@t; sheet(512,512,1,1); put(\@t,$size,$cy,0,0,$yaw,$pitch); open my $o,'>:raw',$out; print $o raw(); close $o;

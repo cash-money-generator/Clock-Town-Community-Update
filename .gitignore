@@ -1,0 +1,10 @@
+# Only the mod itself. The previews, model choices and older versions stay on the computer.
+/*
+!/.gitignore
+!/README.md
+!/attack-all-npcs/
+!/attack-all-npcs-mouse/
+!/release/
+build/
+*.o
+*.elf
