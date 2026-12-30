@@ -1,0 +1,240 @@
+[manifest]
+id = "mm_recomp_attack_all_npcs_mouse"
+version = "2.2.0"
+display_name = "Keys and Mouse"
+description = """
+Moves the camera with the mouse, and gives everything that normally takes two buttons a key of its own. \
+Type the name of a key in the settings below, such as F, 5, Shift, Ctrl, Space, Page Up, F3, Mouse Left, Mouse Right, Mouse Middle, Mouse 4, Mouse 5, Wheel Up or Wheel Down. Leave it empty for no key. A letter means the key with that letter on it. The usual buttons keep working, and you choose the keys for those in the game's own Controls settings. \
+Made for Clock Town Community Update, but the camera and the sword also work without it. The mouse needs a mouse sensitivity above 0 in the game's General settings. It also makes gas and brake follow how far you press a controller's triggers. For Windows, Linux and Mac."""
+short_description = "Mouse camera and keys of your own."
+authors = [ "cash-money-generator" ]
+game_id = "mm"
+minimum_recomp_version = "1.2.2"
+dependencies = [ ]
+optional_dependencies = [ "mm_recomp_attack_all_npcs:2.16.0", "mm_recomp_multiplayer" ]
+native_libraries = [ { name = "keys_and_mouse", funcs = [ "keys_set", "keys_get", "triggers_get" ] } ]
+
+[[manifest.config_options]]
+id = "mouse_camera"
+name = "Mouse Camera"
+description = "Turns the camera with the mouse. It stays where you point it until you target something or use the right stick."
+type = "Enum"
+options = [ "On", "Off" ]
+default = "On"
+
+[[manifest.config_options]]
+id = "camera_speed"
+name = "Camera Speed"
+description = "On top of the mouse sensitivity in the game's General settings, which also counts for aiming."
+type = "Number"
+min = 10
+max = 300
+step = 5
+precision = 0
+percent = true
+default = 100
+
+[[manifest.config_options]]
+id = "camera_invert"
+name = "Invert Up and Down"
+description = "For the mouse camera."
+type = "Enum"
+options = [ "Off", "On" ]
+default = "Off"
+
+[[manifest.config_options]]
+id = "mouse_sword"
+name = "Attack and Aim Without a Gun"
+description = "Whether those two keys also swing the sword and target when you have no gun out."
+type = "Enum"
+options = [ "On", "Off" ]
+default = "On"
+
+[[manifest.config_options]]
+id = "key_forward"
+name = "Key: Walk Forward"
+description = "The game's own Controls settings have keys for walking too. If you change these, change those as well."
+type = "String"
+default = "W"
+
+[[manifest.config_options]]
+id = "key_back"
+name = "Key: Walk Back"
+description = "See Walk Forward."
+type = "String"
+default = "S"
+
+[[manifest.config_options]]
+id = "key_left"
+name = "Key: Walk Left"
+description = "See Walk Forward."
+type = "String"
+default = "A"
+
+[[manifest.config_options]]
+id = "key_right"
+name = "Key: Walk Right"
+description = "See Walk Forward."
+type = "String"
+default = "D"
+
+[[manifest.config_options]]
+id = "key_attack"
+name = "Key: Attack or Fire"
+description = "Fires the gun in your hands, or the vehicle's. Swings the sword if you have no gun out."
+type = "String"
+default = "Mouse Left"
+
+[[manifest.config_options]]
+id = "key_aim"
+name = "Key: Aim"
+description = "Aims with a gun. Without one it targets, like Z."
+type = "String"
+default = "Mouse Right"
+
+[[manifest.config_options]]
+id = "key_use"
+name = "Key: Use"
+description = "Talks, opens, and gets in and out of vehicles."
+type = "String"
+default = "F"
+
+[[manifest.config_options]]
+id = "key_wheel"
+name = "Key: Gun Wheel"
+description = "Hold it to pick a gun, tap it to put the gun away or take it out. Same as L."
+type = "String"
+default = "G"
+
+[[manifest.config_options]]
+id = "key_next_gun"
+name = "Key: Next Gun"
+description = "While you have a gun out."
+type = "String"
+default = "Wheel Down"
+
+[[manifest.config_options]]
+id = "key_prev_gun"
+name = "Key: Previous Gun"
+description = "While you have a gun out."
+type = "String"
+default = "Wheel Up"
+
+[[manifest.config_options]]
+id = "key_reload"
+name = "Key: Reload"
+description = "While you have a gun out. The game's own R, for the shield, keeps working when you don't."
+type = "String"
+default = "R"
+
+[[manifest.config_options]]
+id = "key_call"
+name = "Key: Call a Vehicle"
+description = "Same as holding L and pressing C-Down."
+type = "String"
+default = "V"
+
+[[manifest.config_options]]
+id = "key_gas"
+name = "Key: Drive: Gas"
+description = "Leans forward in a helicopter."
+type = "String"
+default = "W"
+
+[[manifest.config_options]]
+id = "key_brake"
+name = "Key: Drive: Brake and Reverse"
+description = "Leans back in a helicopter."
+type = "String"
+default = "S"
+
+[[manifest.config_options]]
+id = "key_steer_left"
+name = "Key: Drive: Steer Left"
+description = "Also in a helicopter."
+type = "String"
+default = "A"
+
+[[manifest.config_options]]
+id = "key_steer_right"
+name = "Key: Drive: Steer Right"
+description = "Also in a helicopter."
+type = "String"
+default = "D"
+
+[[manifest.config_options]]
+id = "key_handbrake"
+name = "Key: Drive: Handbrake"
+description = "In a car or on a motorbike."
+type = "String"
+default = "Space"
+
+[[manifest.config_options]]
+id = "key_look_back"
+name = "Key: Drive: Look Behind"
+description = "While driving."
+type = "String"
+default = "C"
+
+[[manifest.config_options]]
+id = "key_rise"
+name = "Key: Helicopter: Up"
+description = "While flying."
+type = "String"
+default = "Space"
+
+[[manifest.config_options]]
+id = "key_sink"
+name = "Key: Helicopter: Down"
+description = "While flying."
+type = "String"
+default = "Ctrl"
+
+[[manifest.config_options]]
+id = "key_strafe"
+name = "Key: Helicopter: Sideways"
+description = "Hold it to go sideways instead of turning."
+type = "String"
+default = "Shift"
+
+[[manifest.config_options]]
+id = "key_stars_up"
+name = "Key: More Stars"
+description = "One wanted star more."
+type = "String"
+default = "Page Up"
+
+[[manifest.config_options]]
+id = "key_stars_down"
+name = "Key: Fewer Stars"
+description = "One wanted star less."
+type = "String"
+default = "Page Down"
+
+[[manifest.config_options]]
+id = "key_stars_clear"
+name = "Key: No Stars"
+description = "Clears the wanted level."
+type = "String"
+default = "End"
+
+[[manifest.config_options]]
+id = "key_debug"
+name = "Key: Debug Menu"
+description = "Only if it is on in the settings of Clock Town Community Update."
+type = "String"
+default = "F3"
+
+[[manifest.config_options]]
+id = "key_friend"
+name = "Key: Multiplayer Menu"
+description = "Only with the multiplayer mod."
+type = "String"
+default = "F4"
+
+[inputs]
+elf_path = "keys_build/mod.elf"
+mod_filename = "mm_recomp_attack_all_npcs_mouse"
+func_reference_syms_file = "Zelda64RecompSyms/mm.us.rev1.syms.toml"
+data_reference_syms_files = [ "Zelda64RecompSyms/mm.us.rev1.datasyms.toml", "Zelda64RecompSyms/mm.us.rev1.datasyms_static.toml" ]
+additional_files = [ ]

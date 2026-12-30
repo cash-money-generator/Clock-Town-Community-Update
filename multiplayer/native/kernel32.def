@@ -1,0 +1,25 @@
+LIBRARY kernel32.dll
+EXPORTS
+CreateThread
+QueryPerformanceCounter
+QueryPerformanceFrequency
+Sleep
+GetStdHandle
+WriteFile
+GetCommandLineA
+ExitProcess
+CreateFileW
+ReadFile
+CloseHandle
+MultiByteToWideChar
+GlobalLock
+GlobalUnlock
+GlobalSize
+GetCurrentProcessId
+GetModuleHandleA
+GetProcAddress
+GlobalAlloc
+GlobalFree
+CreateEventA
+SetEvent
+WaitForSingleObject

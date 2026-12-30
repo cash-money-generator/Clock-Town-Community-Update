@@ -1,0 +1,13 @@
+LIBRARY user32.dll
+EXPORTS
+OpenClipboard
+CloseClipboard
+GetClipboardData
+FindWindowExA
+GetWindowThreadProcessId
+SetWindowsHookExA
+CallNextHookEx
+TranslateMessage
+GetKeyState
+EmptyClipboard
+SetClipboardData

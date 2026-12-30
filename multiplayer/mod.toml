@@ -1,0 +1,123 @@
+[manifest]
+id = "mm_recomp_multiplayer"
+version = "0.10.0"
+display_name = "Multiplayer"
+description = """
+Play with a friend over the network, or with up to three. You see each other and share townspeople, animals, enemies, items, masks, songs, the bank and the clock, and what one of you beats is gone for the others as well. Each has their own rupees, ammo, health, vehicle and horse. Whoever joins gets the items and the mod settings of the host. In different areas each game goes on by itself. The Song of Time resets everyone's game. \
+Hold L and press R in the game for the menu. The host picks Host and sends the code to the others. They paste it and pick Join. No port has to be opened. Players connect directly whenever that's possible, and through a small server when it isn't. Hosting without that server is possible too: with codes that both sides send, with your own port, or by address. \
+For Windows, Linux (also Steam Deck) and Mac, and those can play together."""
+short_description = "Play with a friend over the network."
+authors = [ "cash-money-generator" ]
+game_id = "mm"
+minimum_recomp_version = "1.2.2"
+dependencies = [ ]
+optional_dependencies = [ "mm_recomp_attack_all_npcs:2.18.1" ]
+native_libraries = [ { name = "multiplayer_net", funcs = [ "coop_start", "coop_send", "coop_play", "coop_info", "coop_load", "coop_save", "coop_paste", "coop_copy", "coop_code", "coop_check", "coop_friend", "coop_keep", "coop_world_send", "coop_world_play", "coop_event_send", "coop_event_take", "coop_show_send", "coop_show_take", "chat_take", "chat_type", "chat_blocks" ] } ]
+
+[[manifest.config_options]]
+id = "player_name"
+name = "Your Name"
+description = "What the others see over your head and in the chat, up to 12 letters."
+type = "String"
+default = "Player"
+
+[[manifest.config_options]]
+id = "clothes"
+name = "Color of Your Clothes"
+description = "The others see it too, and your name gets the same color. The green of the masked forms changes along."
+type = "Enum"
+options = [ "Green", "Blue", "Red", "Purple", "Yellow", "Orange", "Pink", "LightBlue", "White", "Black" ]
+default = "Green"
+
+[[manifest.config_options]]
+id = "show_names"
+name = "Names Over Heads"
+description = "Shows the names of the other players over their heads."
+type = "Enum"
+options = [ "On", "Off" ]
+default = "On"
+
+[[manifest.config_options]]
+id = "chat"
+name = "Chat"
+description = "Press T to write to the other players, Enter to send it and Esc to stop."
+type = "Enum"
+options = [ "On", "Off" ]
+default = "On"
+
+[[manifest.config_options]]
+id = "port"
+name = "Port"
+description = "Has to be the same for everyone. Only when hosting with your own port or by address does your router have to pass it on (UDP)."
+type = "Number"
+min = 1024
+max = 65535
+step = 1
+precision = 0
+percent = false
+default = 27464
+
+[[manifest.config_options]]
+id = "lookup_servers"
+name = "Address Lookup Servers"
+description = "Codes are made from your address on the internet. These public servers (STUN) tell what it is, and don't see anything of the game. Change them if you prefer others, separated by a space."
+type = "String"
+default = "stun.l.google.com:19302 stun.cloudflare.com:3478"
+
+[[manifest.config_options]]
+id = "relay_server"
+name = "Server For Automatic"
+description = "Introduces players who use a short code to each other, and passes the game on for those who can't connect directly. Everyone needs the same one. You can fill in your own; the code for it comes with the mod. Empty: off. The other ways to host never use it."
+type = "String"
+default = "play.recomp-k7x4m9q2.workers.dev"
+
+[[manifest.config_options]]
+id = "show_info"
+name = "Show Connection"
+description = "Shows the ping, and how far behind the other players are shown, in thousandths of a second."
+type = "Enum"
+options = [ "Off", "On" ]
+default = "On"
+
+[[manifest.config_options]]
+id = "test_ping"
+name = "Test: Extra Ping"
+description = "Pretends that the others are further away. Set the same for everyone. Leave this at 0 to play."
+type = "Number"
+min = 0
+max = 500
+step = 10
+precision = 0
+percent = false
+default = 0
+
+[[manifest.config_options]]
+id = "test_jitter"
+name = "Test: Uneven Delay"
+description = "Pretends that messages arrive unevenly, up to this much later."
+type = "Number"
+min = 0
+max = 200
+step = 10
+precision = 0
+percent = false
+default = 0
+
+[[manifest.config_options]]
+id = "test_loss"
+name = "Test: Lost Messages"
+description = "Pretends that this many of every hundred messages get lost."
+type = "Number"
+min = 0
+max = 50
+step = 1
+precision = 0
+percent = false
+default = 0
+
+[inputs]
+elf_path = "coop_build/mod.elf"
+mod_filename = "mm_recomp_multiplayer"
+func_reference_syms_file = "Zelda64RecompSyms/mm.us.rev1.syms.toml"
+data_reference_syms_files = [ "Zelda64RecompSyms/mm.us.rev1.datasyms.toml", "Zelda64RecompSyms/mm.us.rev1.datasyms_static.toml" ]
+additional_files = [ ]

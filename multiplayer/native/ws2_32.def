@@ -1,0 +1,14 @@
+LIBRARY ws2_32.dll
+EXPORTS
+WSAStartup
+socket
+bind
+sendto
+recvfrom
+select
+ioctlsocket
+closesocket
+getaddrinfo
+freeaddrinfo
+gethostname
+setsockopt

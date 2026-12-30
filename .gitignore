@@ -1,10 +1,15 @@
-# Only the mod itself. The previews, model choices and older versions stay on the computer.
+# Only the mods themselves. The previews, model choices, test copies and older versions stay on the computer.
 /*
 !/.gitignore
 !/README.md
-!/attack-all-npcs/
-!/attack-all-npcs-mouse/
+!/clock-town-community-update/
+!/multiplayer/
+!/keys-and-mouse/
 !/release/
+/multiplayer/local/
+/multiplayer/release/
+/release/*.zip
+*.z64
 build/
 *.o
 *.elf
