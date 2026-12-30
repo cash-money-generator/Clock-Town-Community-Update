@@ -1,6 +1,7 @@
 #include "modding.h"
 #include "world.h"
 #include "menu.h"
+#include "pause.h"
 #include "share.h"
 #include "recomputils.h"
 #include "recompconfig.h"
@@ -592,7 +593,7 @@ void World_Update(PlayState* play, Player* player, Other* others) {
     for (k = 0; k < MAX_PLAYERS; k++) {
         isAnyoneHere |= others[k].isHere;
     }
-    isOn = isAnyoneHere && !IS_PAUSED(&play->pauseCtx) &&
+    isOn = isAnyoneHere && !Pause_IsStopped(play) &&
                !IsCutscene(play, player) && (play->transitionTrigger == TRANS_TRIGGER_OFF);
 
     sWorldPlay = play;
@@ -743,7 +744,7 @@ void World_FollowClock(PlayState* play, Player* player, u32* words) {
     s32 left;
 
     if ((gSaveContext.save.day < 1) || (day < 1) || (day > 4) ||
-        Play_InCsMode(play) || IS_PAUSED(&play->pauseCtx) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
+        Play_InCsMode(play) || Pause_IsStopped(play) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
         (play->transitionMode != TRANS_MODE_OFF)) {
         return;
     }

@@ -33,6 +33,8 @@ static struct {
     ActorFunc playerDraw;
 } sVest;
 
+static void Vest_Draw(Actor* thisx, PlayState* play);
+
 s32 Vest_IsActive(void) {
     return sVest.phase != VEST_IDLE;
 }
@@ -47,6 +49,11 @@ s32 Vest_IsLit(PlayState* play) {
 
 void Vest_Reset(void) {
     bzero(&sVest, sizeof(sVest));
+}
+
+// How he is drawn when he isn't blown up: a friend may still be in one piece.
+ActorFunc Vest_GetPlayerDraw(Player* player, ActorFunc draw) {
+    return (draw == Vest_Draw) ? GetNpcData(&player->actor)->originalDraw : draw;
 }
 
 static void Vest_Draw(Actor* thisx, PlayState* play) {

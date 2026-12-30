@@ -25,6 +25,14 @@ IMPORT void* __stdcall CreateThread(void* security, u64 stack, u32(__stdcall* st
 IMPORT s32 __stdcall QueryPerformanceCounter(s64* value);
 IMPORT s32 __stdcall QueryPerformanceFrequency(s64* value);
 IMPORT void __stdcall Sleep(u32 ms);
+IMPORT s32 __stdcall GetModuleHandleExA(u32 flags, const void* address, void** module);
+
+// The game takes its libraries away before it ends, and the thread would go on in what is gone.
+static void StayLoaded(void) {
+    void* module;
+
+    GetModuleHandleExA(1 | 4, (const void*)StayLoaded, &module); // pinned, by address
+}
 #ifndef TEST
 IMPORT void* __stdcall CreateFileW(const u16* name, u32 access, u32 share, void* security, u32 how, u32 flags, void* like);
 IMPORT s32 __stdcall ReadFile(void* file, void* data, u32 size, u32* done, void* overlapped);

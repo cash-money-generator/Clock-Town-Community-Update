@@ -1480,6 +1480,9 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
     s32 hasBody;
     s32 i;
 
+    if (data->originalDraw == NULL) {
+        return; // Nobody this mod has taken over
+    }
     sHasSwell = Sprout_GetSwell(actor, &sSwell);
     if (!isGripped && !sHasSwell && (data->pieceCount == 0) && (data->severRequest == SEVER_NONE) && !isDying &&
         (data->state != NPC_STATE_EXECUTED)) { // The sword has to find the head.

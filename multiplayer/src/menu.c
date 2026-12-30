@@ -20,12 +20,12 @@ RECOMP_IMPORT(".", s32 coop_friend(u32* letters));
 #define LEFT 46
 #define TOP 30
 #define RIGHT 274
-#define BOTTOM 193
+#define BOTTOM 206
 #define TEXT_SIZE 3000
 #define DIGITS ((sTarget[TG_KIND] == TG_SHORT) ? SHORT_LETTERS : CODE_LETTERS) // An address has 12 too.
 #define HAS_LETTERS ((sTarget[TG_KIND] == TG_CODE) || (sTarget[TG_KIND] == TG_SHORT))
 
-typedef enum { ROW_NAME, ROW_HOST, ROW_WAY, ROW_CODE, ROW_JOIN, ROW_TARGET, ROW_PASTE, ROW_STOP, ROW_MAX } MenuRow;
+typedef enum { ROW_NAME, ROW_HOST, ROW_WAY, ROW_CODE, ROW_COPY, ROW_JOIN, ROW_TARGET, ROW_PASTE, ROW_STOP, ROW_MAX } MenuRow;
 typedef enum {
     NOTE_NONE,
     NOTE_NO_TARGET,
@@ -362,7 +362,8 @@ static void Press(u16 press, s32 x, s32 y) {
         case ROW_WAY:
             ChangeWay(1);
             break;
-        case ROW_CODE:
+        case ROW_CODE: // The same, for whoever tries it there
+        case ROW_COPY:
             sNote = coop_copy() ? NOTE_COPIED : NOTE_NOT_COPIED;
             break;
         case ROW_JOIN:
@@ -678,6 +679,7 @@ void Menu_Draw(PlayState* play) {
     GfxPrint_Printf(&printer, "< %s >", sWays[sTarget[TG_WAY] % WAY_MAX]);
     PrintRow(&printer, ROW_CODE, "Your code", !HasCode());
     PrintCode(&printer);
+    PrintRow(&printer, ROW_COPY, "Copy code", !HasCode());
     PrintRow(&printer, ROW_JOIN, "Join", false);
     PrintRow(&printer, ROW_TARGET, "Join at", false);
     PrintTarget(&printer);

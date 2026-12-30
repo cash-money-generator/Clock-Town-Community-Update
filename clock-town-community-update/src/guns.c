@@ -18,8 +18,6 @@
 // which also inspired the way the screen shakes.
 
 RECOMP_IMPORT("*", void recomp_get_gyro_deltas(f32* x, f32* y));
-RECOMP_IMPORT("*", void recomp_get_mouse_deltas(f32* x, f32* y));
-RECOMP_IMPORT("*", void recomp_get_camera_inputs(f32* x, f32* y));
 RECOMP_IMPORT("*", void recomp_get_inverted_axes(s32* x, s32* y));
 
 extern Gfx* gPlayerLeftHandClosedDLs[];
@@ -457,7 +455,7 @@ static void SelectGun(s32 gun) {
 
 // For the add-on with keys of your own: what the buttons and the mouse do at the moment
 RECOMP_EXPORT u32 AttackNpcs_GetMode(void) {
-    return (Vehicle_IsDriving() ? 1 : 0) | (sIsActive ? 2 : 0) | (sIsAiming ? 4 : 0) | (GunWheel_IsOpen() ? 8 : 0) |
+    return (Vehicle_IsDriving() ? 1 : 0) | (sIsActive ? 2 : 0) | (sIsAiming ? 4 : 0) | (GunWheel_HoldsCamera() ? 8 : 0) |
            (Vehicle_IsFlying() ? 16 : 0);
 }
 
@@ -488,21 +486,25 @@ static void Aim(void) {
     f32 stickY;
     f32 yaw;
     f32 pitch;
+    f32 speed = GET_SETTING(double, "aim_stick_speed") * 0.01;
     s32 invertX;
     s32 invertY;
 
     // Same as for the bow
     recomp_get_gyro_deltas(&gyroX, &gyroY);
-    recomp_get_mouse_deltas(&mouseX, &mouseY);
-    recomp_get_camera_inputs(&stickX, &stickY);
+    if (IsMenuOpen()) {
+        gyroX = gyroY = 0.0f;
+    }
+    ReadMouse(&mouseX, &mouseY);
+    ReadCameraStick(&stickX, &stickY);
     recomp_get_inverted_axes(&invertX, &invertY);
     yaw = (gyroY * 3.0f) + (mouseX * -20.0f);
     pitch = (gyroX * -3.0f) + (mouseY * 20.0f);
 
     stickX = CLAMP(stickX, -1.0f, 1.0f) * (invertX ? -1.0f : 1.0f);
     stickY = CLAMP(stickY, -1.0f, 1.0f) * (invertY ? -1.0f : 1.0f);
-    yaw -= stickX * (0.3f + (0.7f * fabsf(stickX))) * 1150.0f;
-    pitch += stickY * (0.3f + (0.7f * fabsf(stickY))) * 750.0f;
+    yaw -= stickX * (0.3f + (0.7f * fabsf(stickX))) * 1150.0f * speed;
+    pitch += stickY * (0.3f + (0.7f * fabsf(stickY))) * 750.0f * speed;
 
     // Keep the fractions, so that slow movements aren't lost.
     yaw = CLAMP(yaw + sRestYaw, -30000.0f, 30000.0f);
@@ -603,7 +605,7 @@ void Guns_PreUpdate(PlayState* play) {
         StartReload();
     }
     // Without the analog camera setting, the right stick also presses the C buttons.
-    recomp_get_camera_inputs(&stickX, &stickY);
+    ReadCameraStick(&stickX, &stickY);
     if (!sIsAiming || ((fabsf(stickX) < 0.3f) && (fabsf(stickY) < 0.3f))) {
         static const u16 sQuickButtons[QUICK_BUTTONS] = { BTN_CLEFT, BTN_CDOWN, BTN_CRIGHT };
 
@@ -648,7 +650,9 @@ void Guns_PreUpdate(PlayState* play) {
             sLastAimYaw = sAimYaw;
             sTurn += (s16)(player->actor.shape.rot.y - sAimYaw);
         }
-        Aim();
+        if (!GunWheel_HoldsCamera()) {
+            Aim();
+        }
         player->parallelYaw = sAimYaw;
         player->actor.shape.rot.y = sAimYaw;
     }

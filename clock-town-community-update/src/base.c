@@ -1,6 +1,7 @@
 #include "flesh.h"
 #include "link.h"
 #include "base.h"
+#include "lens.h"
 #include "sneakers.h"
 #include "tracks.h"
 #include "gun_wheel.h"
@@ -59,6 +60,28 @@ static ColliderCylinderInit sNpcCylinderInit = {
     },
     { 20, 60, 0, { 0, 0, 0 } },
 };
+
+RECOMP_IMPORT("*", void recomp_get_mouse_deltas(f32* x, f32* y));
+RECOMP_IMPORT("*", void recomp_get_camera_inputs(f32* x, f32* y));
+
+// The game itself sets this once it has a picture to show behind the inventory, and Multiplayer for as long as it's open.
+s32 IsMenuOpen(void) {
+    return R_PAUSE_BG_PRERENDER_STATE == PAUSE_BG_PRERENDER_READY;
+}
+
+void ReadCameraStick(f32* x, f32* y) {
+    recomp_get_camera_inputs(x, y);
+    if (IsMenuOpen()) {
+        *x = *y = 0.0f;
+    }
+}
+
+void ReadMouse(f32* x, f32* y) {
+    recomp_get_mouse_deltas(x, y);
+    if (IsMenuOpen()) {
+        *x = *y = 0.0f;
+    }
+}
 
 RECOMP_CALLBACK("*", recomp_on_init) void AttackNpcs_OnInit(void) {
     sNpcDataId = z64recomp_extend_actor_all(sizeof(NpcData));
@@ -326,6 +349,7 @@ RECOMP_HOOK("Actor_UpdateAll") void AttackNpcs_PreUpdateAll(PlayState* play, Act
     DogRace_PreUpdate(play);
     Wanted_PreUpdate(play); // First, because it can take away button presses
     Props_PreUpdate(play);
+    Lens_Update(play);
     Sneakers_PreUpdate(play); // Takes away button presses as well
     Npc_UpdateSilenced(play, GET_PLAYER(play));
     Guns_PreUpdate(play); // Also takes away button presses
@@ -339,7 +363,10 @@ RECOMP_HOOK("Actor_UpdateAll") void AttackNpcs_PreUpdateAll(PlayState* play, Act
     GunWheel_TakeInput(play);
 }
 
+static PlayState* sDrawPlay;
+
 RECOMP_HOOK("Actor_DrawAll") void AttackNpcs_PreDrawAll(PlayState* play, ActorContext* actorCtx) {
+    sDrawPlay = play;
     Link_SetQuiet(1); // What is drawn is drawn in both games.
     Feral_PreDraw(play);
     Destruction_Draw(play); // Below the blood
@@ -357,6 +384,7 @@ RECOMP_HOOK("Actor_DrawAll") void AttackNpcs_PreDrawAll(PlayState* play, ActorCo
 }
 
 RECOMP_HOOK_RETURN("Actor_DrawAll") void AttackNpcs_PostDrawAll(void) {
+    Lens_Draw(sDrawPlay);
     Link_SetQuiet(-1);
 }
 

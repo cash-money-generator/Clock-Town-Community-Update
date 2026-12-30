@@ -256,6 +256,7 @@ static void UpdateKeys(PlayState* play, Input* input, u32 mode) {
 #define PITCH_LOWEST -0x0C00
 #define PITCH_HIGHEST 0x3400
 
+static u8 sIsWheel;
 static Camera* sFreeCamera; // Only when it's the ordinary one, that follows him
 static s32 sIsTurned;
 static f32 sYaw;
@@ -360,7 +361,9 @@ RECOMP_HOOK_RETURN("Camera_Update") void Keys_AfterCamera(void) {
         sIsTurned = false;
         return;
     }
-    TurnCamera(camera);
+    if (!sIsWheel) { // The mouse chooses a gun there.
+        TurnCamera(camera);
+    }
 }
 
 RECOMP_HOOK("Play_Update") void Keys_BeforePlayUpdate(PlayState* play) {
@@ -385,7 +388,8 @@ RECOMP_HOOK("Play_Update") void Keys_BeforePlayUpdate(PlayState* play) {
     if (sHasNpcMod) {
         mode = AttackNpcs_GetMode();
         AttackNpcs_SetTriggers(triggers_get());
-        if (IS_ON("mouse_camera") && (mode & MODE_DRIVING)) {
+        sIsWheel = (mode & MODE_WHEEL) != 0;
+        if ((IS_ON("mouse_camera") && (mode & MODE_DRIVING)) || (sIsWheel && (sHeld & (1 << KEY_WHEEL)))) {
             f32 x;
             f32 y;
 

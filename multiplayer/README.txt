@@ -18,7 +18,7 @@ PLAY
 1. Everyone loads a save and goes to the same area.
 2. Hold L and press R for the menu (or F4 with Keys and Mouse).
 3. Host: choose Host. If Windows asks about the firewall, allow it. Your code (like K7XQ-2MD4)
-   appears and is copied by itself: send it to your friends.
+   appears and is copied by itself: send it to your friends. "Copy code" copies it again.
 4. The others: copy that code, choose "Paste code or address", then Join.
 Nobody has to open a port. The code stays the same until the host closes the game.
 

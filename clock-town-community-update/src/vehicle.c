@@ -1,4 +1,6 @@
 #include "base.h"
+#include "guns.h"
+#include "gun_wheel.h"
 #include "link.h"
 #include "tracks.h"
 #include "carve.h"
@@ -14,7 +16,6 @@
 #include "vehicle_sound.h"
 
 RECOMP_IMPORT("*", s32 recomp_get_analog_cam_enabled(void));
-RECOMP_IMPORT("*", void recomp_get_camera_inputs(f32* x, f32* y));
 RECOMP_IMPORT("*", void recomp_get_analog_inverted_axes(s32* x, s32* y));
 
 // A supercar and a small Honda Grom, which can be called with a song of their own. How they drive is in vehicle_physics.c.
@@ -1367,6 +1368,10 @@ static void UpdateSounds(PlayState* play, Player* player, DriveInput* input) {
 static f32 sMouseLook[2];
 
 RECOMP_EXPORT void AttackNpcs_SetMouseLook(s32 x, s32 y) {
+    if (!Vehicle_IsDriving()) {
+        GunWheel_SetMouse(x / 16.0f, y / 16.0f);
+        return;
+    }
     sMouseLook[0] = CLAMP(x / 640.0f, -1.0f, 1.0f);
     sMouseLook[1] = CLAMP(y / 640.0f, -1.0f, 1.0f);
 }
@@ -1379,13 +1384,16 @@ static void UpdateLook(f32 basePitch) {
 
     // Without the analog camera setting, the right stick can be bound to the C buttons.
     if (recomp_get_analog_cam_enabled()) {
-        recomp_get_camera_inputs(&x, &y);
+        ReadCameraStick(&x, &y);
         recomp_get_analog_inverted_axes(&invertX, &invertY);
         x = invertX ? -x : x;
         y = invertY ? -y : y;
     }
     x = CLAMP(x + sMouseLook[0], -1.0f, 1.0f);
     y = CLAMP(y + sMouseLook[1], -1.0f, 1.0f);
+    if (IsMenuOpen()) {
+        x = y = 0.0f;
+    }
     sMouseLook[0] = sMouseLook[1] = 0.0f;
     VehicleLook_Update(&sLook, x, y, basePitch, Vehicle_GetSpeed());
 }
@@ -1581,6 +1589,9 @@ RECOMP_EXPORT void AttackNpcs_SetTriggers(u32 triggers) {
 
 // Without that, or with a keyboard, it's all or nothing.
 static f32 GetTrigger(s32 trigger, s32 isPressed) {
+    if (IsMenuOpen()) {
+        return 0.0f;
+    }
     if ((sTriggerAge < 4) && (sTriggers[trigger] > 0.06f)) {
         return MIN((sTriggers[trigger] - 0.06f) / 0.84f, 1.0f);
     }
@@ -2944,6 +2955,7 @@ void Vehicle_DrawFriendPlayer(Actor* actor, PlayState* play) {
     if (draw == Rider_Draw) {
         draw = sPlayerDraw;
     }
+    draw = Vest_GetPlayerDraw(GET_PLAYER(play), draw);
     if (draw == NULL) {
         return;
     }

@@ -17,6 +17,7 @@ GlobalUnlock
 GlobalSize
 GetCurrentProcessId
 GetModuleHandleA
+GetModuleHandleExA
 GetProcAddress
 GlobalAlloc
 GlobalFree

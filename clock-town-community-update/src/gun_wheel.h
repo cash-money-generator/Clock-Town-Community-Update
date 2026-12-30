@@ -19,5 +19,6 @@ void GunWheel_TakeInput(PlayState* play); // After everything else that uses L
 s32 GunWheel_GetQuick(s32 button);
 void GunWheel_Draw(PlayState* play, const s16* ammo);
 void GunWheel_Reset(void);
+void GunWheel_SetMouse(f32 x, f32 y); // For one frame
 
 #endif

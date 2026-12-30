@@ -2,9 +2,9 @@
 
 Mods for [Zelda 64: Recompiled](https://github.com/Zelda64Recomp/Zelda64Recomp) (Majora's Mask), version 1.2.2 or newer:
 
-- **Clock Town Community Update** 2.18.2 changes what you can do with the townspeople.
-- **Multiplayer** 0.10.0 lets you play with a friend over the network, or with up to three. It works with or without the first one.
-- **Keys and Mouse** 2.2.0 is optional. It moves the camera with the mouse and gives everything a key of your own.
+- **Clock Town Community Update** 2.21.0 changes what you can do with the townspeople.
+- **Multiplayer** 0.11.0 lets you play with a friend over the network, or with up to three. It works with or without the first one.
+- **Keys and Mouse** 2.2.1 is optional. It moves the camera with the mouse and gives everything a key of your own.
 
 ## Install
 

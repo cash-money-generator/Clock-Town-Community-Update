@@ -6,14 +6,16 @@
 
 // Tap L to take the guns out or put them away. Hold L for a wheel with all of them, like in GTA: point with the right stick, the
 // mouse, or the left stick when Link stands still, and let go. While it points at a gun, C-Left, C-Down or C-Right gives that
-// gun to the button, for swapping quickly.
+// gun to the button, for swapping quickly. The camera keeps its angle for as long as the wheel is open, and until the stick is
+// back in the middle.
 
-RECOMP_IMPORT("*", void recomp_get_mouse_deltas(f32* x, f32* y));
-RECOMP_IMPORT("*", void recomp_get_camera_inputs(f32* x, f32* y));
 
 #define SLOTS (GUN_MAX + 1)
 #define HOLD_FRAMES 5
 #define RADIUS 58.0f
+#define STICK_POINTS 0.5f // From here on the right stick points at something.
+#define STICK_RESTS 0.25f
+#define SETTLE_FRAMES 12
 #define CENTER_X 160
 #define CENTER_Y 88
 
@@ -28,6 +30,10 @@ static s16 sHeld;    // Frames, 0 if L isn't held
 static u8 sIsUsed;   // For something else, like calling a vehicle
 static u8 sHasPointed;
 static u8 sIsStanding;
+static u8 sWasPushed; // The right stick was already turning the camera when L was pressed.
+static u8 sPushTime;  // Frames
+static u8 sSettle;    // The wheel is closed, but a stick still points.
+static f32 sMouse[2]; // From the add-on, while its own key for the wheel is held
 static s32 sSlot;
 static f32 sX;
 static f32 sY;
@@ -44,6 +50,20 @@ void GunWheel_Reset(void) {
     sHeld = 0;
     sOpen = 0.0f;
     sIsUsed = true;
+    sSettle = 0;
+}
+
+void GunWheel_SetMouse(f32 x, f32 y) {
+    sMouse[0] = x;
+    sMouse[1] = y;
+}
+
+static f32 GetPush(void) {
+    f32 x;
+    f32 y;
+
+    ReadCameraStick(&x, &y);
+    return sqrtf(SQ(x) + SQ(y));
 }
 
 s32 GunWheel_GetQuick(s32 button) {
@@ -83,6 +103,11 @@ s32 GunWheel_IsOpen(void) {
     return (sHeld >= HOLD_FRAMES) && !sIsUsed;
 }
 
+// Neither the sticks nor the mouse may turn the camera or the aim then.
+s32 GunWheel_HoldsCamera(void) {
+    return GunWheel_IsOpen() || (sSettle > 0);
+}
+
 // The next or previous one in the order of the wheel, without the sword
 s32 GunWheel_GetNext(s32 gun, s32 step) {
     s32 slot = FindSlot(gun);
@@ -100,14 +125,18 @@ static void Point(Input* input) {
     f32 mouseY;
     f32 length;
 
-    recomp_get_camera_inputs(&x, &y);
-    recomp_get_mouse_deltas(&mouseX, &mouseY);
+    ReadCameraStick(&x, &y);
+    ReadMouse(&mouseX, &mouseY);
     if (GET_SETTING(u32, "gun_wheel_mouse") == 0) {
         mouseX = mouseY = 0.0f; // A controller's gyro often counts as a mouse, and would keep moving it.
     }
-    if ((SQ(x) + SQ(y)) > SQ(0.35f)) {
+    if ((sMouse[0] != 0.0f) || (sMouse[1] != 0.0f)) {
+        mouseX = sMouse[0];
+        mouseY = sMouse[1];
+    }
+    if ((SQ(x) + SQ(y)) > SQ(STICK_POINTS)) {
         sX = x;
-        sY = -y;
+        sY = y; // Down is positive, unlike on the left stick.
     } else if ((fabsf(mouseX) + fabsf(mouseY)) > 0.5f) {
         sX += mouseX * 0.02f;
         sY += mouseY * 0.02f;
@@ -144,6 +173,7 @@ WheelAction GunWheel_Update(PlayState* play, s32 canUse, s32 current, s32* pick)
     f32 stickY;
     s32 i;
 
+    sPushTime = (GetPush() > STICK_RESTS) ? MIN(sPushTime + 1, 100) : 0;
     if (isHeld) {
         if (CHECK_BTN_ALL(sPressed, BTN_L)) {
             sHeld = 1;
@@ -152,13 +182,19 @@ WheelAction GunWheel_Update(PlayState* play, s32 canUse, s32 current, s32* pick)
             sSlot = FindSlot(current);
             sX = sY = 0.0f;
             sIsStanding = player->speedXZ < 1.0f;
+            sWasPushed = sPushTime > 3; // Otherwise both at once, for the wheel
+            sSettle = 0;
         } else if (sHeld > 0) {
             sHeld++;
+            sWasPushed &= sPushTime > 0;
+            if ((sHeld < HOLD_FRAMES) && (GetMode() != 2) && !sWasPushed && (GetPush() > STICK_POINTS)) {
+                sHeld = HOLD_FRAMES; // Already pointing, so it opens right away.
+            }
             sIsUsed |= (GetMode() == 2) && (sHeld >= HOLD_FRAMES); // No wheel
         }
     }
     if ((sHeld > 0) && !sIsUsed) {
-        recomp_get_camera_inputs(&stickX, &stickY);
+        ReadCameraStick(&stickX, &stickY);
         if (sPressed & (BTN_DUP | BTN_DDOWN | BTN_DLEFT | BTN_DRIGHT)) {
             sIsUsed = true; // For the wanted level
         } else if ((sPressed & (BTN_CLEFT | BTN_CDOWN | BTN_CRIGHT)) && (fabsf(stickX) < 0.3f) && (fabsf(stickY) < 0.3f)) {
@@ -185,7 +221,8 @@ WheelAction GunWheel_Update(PlayState* play, s32 canUse, s32 current, s32* pick)
     }
     if ((sHeld > 0) && !isHeld) {
         if (canUse && !sIsUsed) {
-            if (sHeld > HOLD_FRAMES) {
+            if (sHeld >= HOLD_FRAMES) {
+                sSettle = SETTLE_FRAMES;
                 *pick = sOrder[sSlot];
                 action = WHEEL_PICK;
             } else if (GetMode() != 1) {
@@ -193,6 +230,16 @@ WheelAction GunWheel_Update(PlayState* play, s32 canUse, s32 current, s32* pick)
             }
         }
         sHeld = 0;
+    }
+    if (sSettle > 0) {
+        s32 isLeft = sIsStanding && ((SQ(input->cur.stick_x) + SQ(input->cur.stick_y)) > SQ(20));
+
+        sSettle--;
+        if (!canUse || (!isLeft && (GetPush() < STICK_RESTS))) {
+            sSettle = 0;
+        } else if (isLeft) {
+            input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
+        }
     }
     if ((sHeld >= HOLD_FRAMES) && !sIsUsed) {
         Point(input);
@@ -206,8 +253,9 @@ WheelAction GunWheel_Update(PlayState* play, s32 canUse, s32 current, s32* pick)
     for (i = 0; i < SLOTS; i++) {
         Math_StepToF(&sGrow[i], ((i == sSlot) && (sOpen > 0.0f)) ? 1.0f : 0.0f, 0.34f);
     }
+    sMouse[0] = sMouse[1] = 0.0f;
     // Neither the right stick nor giving someone a button may call a vehicle.
-    if ((sHeld > 0) && !sIsUsed) {
+    if (((sHeld > 0) && !sIsUsed) || (sSettle > 0)) {
         input->press.button &= ~(BTN_CLEFT | BTN_CDOWN | BTN_CRIGHT | BTN_CUP);
         input->cur.button &= ~(BTN_CLEFT | BTN_CDOWN | BTN_CRIGHT | BTN_CUP);
     }
@@ -218,6 +266,82 @@ void GunWheel_TakeInput(PlayState* play) {
     if (sHeld > 0) {
         CONTROLLER1(&play->state)->press.button &= ~BTN_L; // It would turn the map on and off.
     }
+}
+
+// The camera
+
+static Camera* sCamera;
+static Vec3f sFrom;    // Where Link was
+static Vec3f sEyeFrom; // Where the camera was
+static s16 sStatus;
+static u8 sIsKept;  // It skips its own update in this frame.
+static u8 sIsFixed; // One that stays where it is while Link walks, like in some rooms. The stick doesn't turn those.
+
+static void TrackCamera(Camera* camera, Player* player) {
+    if (Math_Vec3f_DistXZ(&player->actor.world.pos, &sFrom) > 1.0f) {
+        sIsFixed = Math_Vec3f_DistXYZ(&camera->eye, &sEyeFrom) < 0.01f;
+    }
+}
+
+// It returns a struct, so where that goes comes first.
+RECOMP_HOOK("Camera_Update") void GunWheel_BeforeCamera(Vec3s* result, Camera* camera) {
+    sCamera = camera;
+    sIsKept = false;
+    if ((camera == &camera->play->mainCamera) && (camera->play->activeCamId == CAM_ID_MAIN) &&
+        (camera->status == CAM_STATUS_ACTIVE) && (GET_PLAYER(camera->play) != NULL) && !sIsFixed && GunWheel_HoldsCamera()) {
+        // The game leaves a camera with this status alone.
+        sIsKept = true;
+        sStatus = camera->status;
+        camera->status = CAM_STATUS_CUT;
+    }
+}
+
+static void Shift(Vec3f* pos, const Vec3f* by) {
+    pos->x += by->x;
+    pos->y += by->y;
+    pos->z += by->z;
+}
+
+RECOMP_HOOK_RETURN("Camera_Update") void GunWheel_AfterCamera(void) {
+    Camera* camera = sCamera;
+    Player* player;
+    CollisionPoly* poly;
+    Vec3f by;
+    Vec3f eye;
+    Vec3f hit;
+    s32 bgId;
+
+    sCamera = NULL;
+    if ((camera == NULL) || (camera != &camera->play->mainCamera)) {
+        return;
+    }
+    player = GET_PLAYER(camera->play);
+    if (player == NULL) {
+        return;
+    }
+    if (!sIsKept) {
+        TrackCamera(camera, player);
+        sFrom = player->actor.world.pos;
+        sEyeFrom = camera->eye;
+        return;
+    }
+    sIsKept = false;
+    camera->status = sStatus;
+    // Link can still walk, and it goes along at the same angle.
+    Math_Vec3f_Diff(&player->actor.world.pos, &sFrom, &by);
+    sFrom = player->actor.world.pos;
+    Shift(&camera->at, &by);
+    Shift(&camera->eye, &by);
+    Shift(&camera->eyeNext, &by);
+    camera->focalActorPosRot = Actor_GetWorldPosShapeRot(&player->actor);
+    eye = camera->eye;
+    if (BgCheck_EntityLineTest1(&camera->play->colCtx, &camera->at, &eye, &hit, &poly, true, true, true, true, &bgId)) {
+        eye.x = hit.x + ((camera->at.x - hit.x) * 0.08f);
+        eye.y = hit.y + ((camera->at.y - hit.y) * 0.08f);
+        eye.z = hit.z + ((camera->at.z - hit.z) * 0.08f);
+    }
+    sEyeFrom = camera->eye;
+    View_LookAt(&camera->play->view, &eye, &camera->at, &camera->up);
 }
 
 static void FillDisc(PlayState* play, f32 x, f32 y, f32 radius, s32 r, s32 g, s32 b, s32 a) {

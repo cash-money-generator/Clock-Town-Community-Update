@@ -1,6 +1,6 @@
 [manifest]
 id = "mm_recomp_attack_all_npcs"
-version = "2.18.2"
+version = "2.21.0"
 display_name = "Clock Town Community Update"
 description = """
 Lets you attack and defeat every NPC, including everyone in Clock Town and story characters. \
@@ -60,6 +60,18 @@ description = "Off: only the sticks choose a weapon in the wheel, so moving the 
 type = "Enum"
 options = [ "Off", "On" ]
 default = "Off"
+
+[[manifest.config_options]]
+id = "aim_stick_speed"
+name = "Aiming Stick Sensitivity"
+description = "How fast the right stick moves your aim while you hold Z with a gun. 100% is the original speed, lower is slower and more precise. Gyro and mouse are not affected. When playing together, everyone uses their own setting."
+type = "Number"
+min = 20
+max = 300
+step = 5
+precision = 0
+percent = true
+default = 100
 
 [[manifest.config_options]]
 id = "freeze_frames"

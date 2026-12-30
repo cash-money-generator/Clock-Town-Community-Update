@@ -518,6 +518,7 @@ void FocusView_BeforeMtx(void);
 s32 Camera_CanSee(PlayState* play, Vec3f* pos, f32 radius, f32 maxDist);
 s32 Vehicle_IsFlying(void);
 s32 GunWheel_IsOpen(void);
+s32 GunWheel_HoldsCamera(void);
 s32 GunWheel_GetNext(s32 gun, s32 step);
 void ModCamera_Start(PlayState* play);
 void ModCamera_Set(PlayState* play, Vec3f* at, Vec3f* eye, f32 fov);
@@ -561,12 +562,18 @@ void TreeFire_ForgetAll(void);
 void TreeFire_Reset(void);
 
 // The explosive vest
+// While playing together, the world goes on behind the inventory. The buttons are for the inventory then, and these too.
+void ReadCameraStick(f32* x, f32* y);
+void ReadMouse(f32* x, f32* y);
+s32 IsMenuOpen(void);
+
 s32 Vest_IsActive(void);
 s32 Vest_IsBlownUp(void);
 s32 Vest_IsLit(PlayState* play);
 void Vest_PreUpdate(PlayState* play);
 void Vest_PostUpdate(PlayState* play);
 void Vest_Reset(void);
+ActorFunc Vest_GetPlayerDraw(Player* player, ActorFunc draw);
 
 // What Link wears
 void Townsfolk_Say(PlayState* play, Actor* actor, char* text); // Opens a text box with this in it

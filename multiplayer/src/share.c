@@ -6,6 +6,7 @@
 #include "menu.h"
 #include "goods.h"
 #include "world.h"
+#include "pause.h"
 #include "recomputils.h"
 #include "recompconfig.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
@@ -553,7 +554,7 @@ static void FollowCycle(PlayState* play, Player* player) {
     s32 day;
     s32 cutscene;
 
-    if (!sWantsCycle || (player == NULL) || IS_PAUSED(&play->pauseCtx) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
+    if (!sWantsCycle || (player == NULL) || Pause_IsStopped(play) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
         (play->transitionMode != TRANS_MODE_OFF) || (play->csCtx.state != CS_STATE_IDLE) || Play_InCsMode(play) ||
         (gSaveContext.gameMode != GAMEMODE_NORMAL) || (gSaveContext.save.saveInfo.playerData.health <= 0)) {
         return;

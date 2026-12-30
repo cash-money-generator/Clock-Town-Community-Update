@@ -1074,6 +1074,7 @@ static s32 Net_Start(Hub* net, s32 role, const char* address, const Place* targe
     }
     net->link = LINK_WAITING;
     net->running = 1;
+    StayLoaded();
     if (CreateThread(0, 0, Net_Thread, net, 0, 0) == 0) {
         net->running = 0;
         net->link = LINK_FAILED;
