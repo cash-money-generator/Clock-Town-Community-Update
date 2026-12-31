@@ -1,8 +1,10 @@
+#include "gun_executions.h"
 #include "base.h"
 #include "deathblow.h"
 #include "flesh.h"
 #include "recompconfig.h"
 #include "vehicle_body.h"
+#include "variety.h"
 
 extern PlayerAnimationHeader gPlayerAnim_link_fighter_LLside_kiru_finsh;
 extern PlayerAnimationHeader gPlayerAnim_link_fighter_LLside_kiru_finsh_end;
@@ -212,6 +214,11 @@ static struct {
     Vec3f eye;
 } sExec;
 
+// What was seen last
+static Variety sFrontMoves;
+static Variety sBatMoves;
+static Variety sBlows; // The ways of MOVE_MOUTH
+
 static Vec3s sSavedUpper;
 static Vec3s sSavedLeg[3];
 static s32 sIsPosed;
@@ -228,7 +235,8 @@ s32 Execution_IsEnabled(void) {
 }
 
 s32 Execution_IsActive(void) {
-    return (sExec.victim != NULL) || Grab_IsActive() || Izuna_IsActive() || Burrow_IsActive() || Sprout_IsFeeding();
+    return (sExec.victim != NULL) || Grab_IsActive() || Izuna_IsActive() || GunExec_IsActive() || Burrow_IsActive() ||
+           Sprout_IsFeeding();
 }
 
 void Execution_Reset(void) {
@@ -863,30 +871,21 @@ s32 Execution_TryStart(PlayState* play, Player* player, Actor* actor, Collider* 
 
     fromBehind = ABS_ALT((s16)(actor->yawTowardsPlayer - data->baseRot.y)) > 0x5000;
     if (Props_HasBat(player)) {
-        s32 previous = sExec.moveId;
+        s32 swing = Variety_Pick(&sBatMoves, 7);
 
-        sExec.moveId = MOVE_BAT_SMASH + (s32)(Rand_ZeroOne() * 2.99f);
-        if (sExec.moveId == previous) {
-            sExec.moveId = (previous == MOVE_BAT_HOME_RUN) ? MOVE_BAT_SMASH : (previous + 1);
-        }
+        Variety_Use(&sBatMoves, swing);
+        sExec.moveId = MOVE_BAT_SMASH + swing;
     } else if (fromBehind) {
         sExec.moveId = MOVE_BACKSTAB;
     } else {
         s32 count = Dismember_IsEnabled() ? MOVE_BACKSTAB : MOVE_DECAPITATE;
-        s32 previous = sExec.moveId;
+        u32 possible = (1 << count) - 1;
 
-        // Never the same one twice in a row
-        sExec.moveId = (s32)(Rand_ZeroOne() * (count - 0.01f));
-        if (sExec.moveId == previous) {
-            sExec.moveId = (sExec.moveId + 1) % count;
+        if (data->dimHeight < 38) {
+            possible &= ~(1 << MOVE_MOUTH); // Far above their heads
         }
-        if ((sExec.moveId == MOVE_MOUTH) && (data->dimHeight < 38)) {
-            // Far above their heads
-            sExec.moveId = (sExec.moveId + 1) % count;
-            if (sExec.moveId == previous) {
-                sExec.moveId = (sExec.moveId + 1) % count;
-            }
-        }
+        sExec.moveId = Variety_Pick(&sFrontMoves, possible);
+        Variety_Use(&sFrontMoves, sExec.moveId);
         data->baseRot.y = actor->yawTowardsPlayer;
     }
     sExec.move = &sMoves[sExec.moveId];
@@ -911,7 +910,10 @@ s32 Execution_TryStart(PlayState* play, Player* player, Actor* actor, Collider* 
         }
     }
 
-    sExec.blow = (s32)(Rand_ZeroOne() * (DEATHBLOW_MAX - 0.01f));
+    sExec.blow = Variety_Pick(&sBlows, (1 << DEATHBLOW_MAX) - 1);
+    if (sExec.moveId == MOVE_MOUTH) {
+        Variety_Use(&sBlows, sExec.blow);
+    }
     sExec.blowTime = 0.0f;
     sExec.blowPitch = 0.0f;
     sExec.anchor = actor->world.pos;

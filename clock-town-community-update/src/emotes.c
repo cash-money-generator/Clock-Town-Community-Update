@@ -1,3 +1,4 @@
+#include "gun_executions.h"
 #include "emotes.h"
 #include "guns.h"
 #include "gun_wheel.h"
@@ -94,7 +95,7 @@ s32 Emotes_HoldsCamera(void) {
 
 static s32 CanEmote(PlayState* play, Player* player) {
     return Guns_IsFree(play, player) && (player->actor.bgCheckFlags & BGCHECKFLAG_GROUND) && !Grab_IsActive() &&
-           !Izuna_IsActive() && !Burrow_IsActive() && (play->pauseCtx.state == PAUSE_STATE_OFF);
+           !Izuna_IsActive() && !GunExec_IsActive() && !Burrow_IsActive() && (play->pauseCtx.state == PAUSE_STATE_OFF);
 }
 
 static f32 GetFloorAt(PlayState* play, Player* player, f32 x, f32 y, f32 z) {

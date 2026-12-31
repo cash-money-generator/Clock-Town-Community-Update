@@ -1,3 +1,4 @@
+#include "gun_executions.h"
 #include "base.h"
 #include "brawl.h"
 #include "gun_sound.h"
@@ -1879,6 +1880,10 @@ RECOMP_HOOK_RETURN("AnimTaskQueue_Update") void Brawl_AfterAnimations(void) {
     s16 spin;
 
     sPosePlay = NULL;
+    if ((play != NULL) && GunExec_IsActive() && ((player = GET_PLAYER(play)) != NULL)) {
+        GunExec_Pose(player->skelAnime.jointTable);
+        return;
+    }
     // The punches themselves also move him forward, which would end inside of whoever he hits.
     if ((play != NULL) && ((player = GET_PLAYER(play)) != NULL) && IsZoraAttack(player) && (sTarget != NULL) &&
         (sTargetDist < 40.0f)) {

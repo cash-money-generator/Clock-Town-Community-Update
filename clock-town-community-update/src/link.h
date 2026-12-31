@@ -35,6 +35,8 @@ typedef enum {
     LINK_SWITCH_PVP, // The same for hurting each other
     LINK_BODY,      // A bullet hit someone who is dead, or a loose part. Ignored by older versions.
     LINK_ZORA,      // What he has in his hands during an execution. Ignored as well.
+    LINK_BLOOD_SEED, // From the host: what the random stains look like. Ignored by older versions.
+    LINK_GUN_MOVE,  // An execution with a gun, every update. Ignored as well.
 } LinkEvent;
 
 // What is remembered of every area. Whoever wasn't there hears about it in the background, wherever they are.
@@ -86,6 +88,7 @@ void Link_Send(LinkEvent event, u32* words, s32 size); // To everyone
 void Link_SendTo(s32 peer, LinkEvent event, u32* words, s32 size);
 // Returns true if it shouldn't be done at all.
 s32 Link_Splat(SplatKind kind, Vec3f* pos, Vec3f* dir, s16 yaw, s32 count, f32 speed, f32 up, f32 size);
+u32 Link_GetSplatSeed(void); // Of the last one. Everyone has the same.
 extern s32 gLinkPeer; // The one whose things are being looked at
 Player* Link_GetFriend(s32 peer); // NULL if that one isn't here
 s32 Link_IsFriend(Actor* actor);

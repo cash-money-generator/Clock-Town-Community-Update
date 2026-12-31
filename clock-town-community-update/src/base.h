@@ -435,6 +435,7 @@ void FreezeFrames_OnKill(PlayState* play, Actor* actor);
 void FreezeFrames_OnBigHit(PlayState* play, Actor* actor, s32 frames); // At least this long, unless they are off
 
 s32 Reactions_IsLiving(Actor* actor);
+s32 Reactions_HasHands(Actor* actor);
 s32 Reactions_TakeOver(PlayState* play, Actor* actor, Collider* hurtbox);
 void Reactions_Panic(PlayState* play, Actor* actor);
 void Reactions_Ignite(PlayState* play, Actor* actor, s32 isFatal);
@@ -536,6 +537,7 @@ void Izuna_BeforePlayerDraw(Player* player);
 void Izuna_AfterPlayerDraw(Player* player);
 void Izuna_Reset(void);
 void Izuna_Pose(Vec3s* joints);
+void Dismember_ForgetPose(s32 slot); // Of someone who is posed by gun_executions.c
 void Army_AddSlash(Vec3f* from, Vec3f* to, f32 width);
 void Army_StartStreaks(PlayState* play); // Light that is only drawn once
 void Army_DrawStreak(PlayState* play, Vec3f* from, Vec3f* to, f32 width, s32 alpha);

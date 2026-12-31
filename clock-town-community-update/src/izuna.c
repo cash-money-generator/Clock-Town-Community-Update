@@ -1,6 +1,7 @@
 #include "base.h"
 #include "brawl.h"
 #include "corpses.h"
+#include "variety.h"
 #include "gun_sound.h"
 #include "zora_moves.h"
 #include "zora_show.h"
@@ -1391,6 +1392,7 @@ static s32 HasRoom(PlayState* play, s16 angle, f32 dist) {
 }
 
 static s32 sLastStyle = -1;
+static Variety sStyles;
 
 static s32 IsPossible(PlayState* play, s32 style, f32 room) {
     if (style == STYLE_DROP) {
@@ -1409,26 +1411,20 @@ static s32 IsPossible(PlayState* play, s32 style, f32 room) {
     return true;
 }
 
-// All of them have the same chance, but never the same one twice in a row, also when there is no room for the others: then the
-// result is STYLE_MAX.
+// Never the same one twice in a row, also when there is no room for the others: then the result is STYLE_MAX.
 static Style ChooseStyle(PlayState* play, f32 room) {
-    u32 left = (1 << STYLE_MAX) - 1;
+    u32 possible = 0;
+    s32 style;
 
-    if (sLastStyle >= 0) {
-        left &= ~(1 << sLastStyle);
-    }
-    while (left != 0) {
-        s32 style = (s32)(Rand_ZeroOne() * (STYLE_MAX - 0.01f));
-
-        if (!(left & (1 << style))) {
-            continue;
-        }
+    for (style = 0; style < STYLE_MAX; style++) {
         if (IsPossible(play, style, room)) {
-            return style;
+            possible |= 1 << style;
         }
-        left &= ~(1 << style);
     }
-    return STYLE_MAX;
+    if ((possible == 0) || ((sLastStyle >= 0) && (possible == (1U << sLastStyle)))) {
+        return STYLE_MAX;
+    }
+    return Variety_Pick(&sStyles, possible);
 }
 
 // How much is in the way of the camera of a move when it films from this side: a wall counts more than all people together.
@@ -1521,6 +1517,7 @@ s32 Izuna_TryStart(PlayState* play, Player* player, Actor* actor, Collider* atta
         return false; // They just die.
     }
     sDrop.style = sLastStyle = style;
+    Variety_Use(&sStyles, style);
     if (IS_MOVE(style)) {
         sDrop.move = style - STYLE_MOVES;
         sDrop.skyHeight = CLAMP(room - 90.0f, 60.0f, SKY_HEIGHT);

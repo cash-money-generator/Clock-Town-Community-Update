@@ -11,7 +11,9 @@
 
 #define MAX_SPLATS 600
 #define MAX_DROPS 340
-#define SHAPE_COUNT (BLOT_COUNT + TRACK_PICTURES)
+// Shapes of stains: the first blots, then the tracks, and after those the newer pictures of blood. It has to fit in 8 bits.
+#define SHAPE_COUNT (PICTURE_COUNT + TRACK_PICTURES)
+#define IS_TRACK(shape) (((shape) >= BLOT_COUNT) && ((shape) < (BLOT_COUNT + TRACK_PICTURES)))
 #define MAX_PRINTS 500
 #define MAX_PALE 260
 #define MAX_WALL_SPOTS 48
@@ -70,6 +72,7 @@ typedef struct {
     Vec3f checkedPos; // Everything up to here is known to be free of walls
     Vec3f velocity;
     f32 size;
+    u32 seed; // For what happens when it lands
     s16 spin;
     s16 link; // The one that it hangs together with, or -1
     u8 life;
@@ -186,7 +189,7 @@ typedef struct {
     Vec3f origin;
     Vtx vtx[BATCH_SPLATS][SHAPE_VERTS];
     Gfx splatDL[BATCH_SPLATS][SPLAT_COMMANDS];
-    Gfx allDL[2][BATCH_SPLATS + SHAPE_COUNT + 1]; // Only once it is closed. The second one is for the insides.
+    Gfx allDL[2][(BATCH_SPLATS * 2) + 1]; // Only once it is closed. The second one is for the insides.
     u8 shapes[BATCH_SPLATS];
     u8 known[BATCH_SPLATS];
     u8 allKnown; // The players who know all of them
@@ -199,33 +202,37 @@ static s16 sScene = -1;
 
 // dry begin
 static Gfx* GetPicture(s32 shape, s32 isInside) {
-    if (shape >= BLOT_COUNT) {
+    if (IS_TRACK(shape)) {
         return Tracks_GetPicture(shape - BLOT_COUNT);
+    }
+    if (shape >= BLOT_COUNT) {
+        shape -= TRACK_PICTURES;
     }
     return isInside ? BloodTextures_GetInside(shape) : BloodTextures_GetBlot(shape);
 }
 
 static void CloseBatch(SplatBatch* batch) {
     s32 isInside;
-    s32 shape;
+    s32 first;
     s32 i;
 
     for (isInside = 0; isInside < 2; isInside++) {
         Gfx* gfx = batch->allDL[isInside];
+        u32 done = 0; // One bit for each stain
 
         // One picture after the other
-        for (shape = 0; shape < (isInside ? BLOT_COUNT : SHAPE_COUNT); shape++) {
-            s32 isLoaded = false;
+        for (first = 0; first < batch->count; first++) {
+            s32 shape = batch->shapes[first];
 
-            for (i = 0; i < batch->count; i++) {
-                if (batch->shapes[i] != shape) {
-                    continue;
+            if ((done & (1U << first)) || (isInside && IS_TRACK(shape))) {
+                continue;
+            }
+            gSPDisplayList(gfx++, GetPicture(shape, isInside));
+            for (i = first; i < batch->count; i++) {
+                if (batch->shapes[i] == shape) {
+                    done |= 1U << i;
+                    gSPDisplayList(gfx++, batch->splatDL[i]);
                 }
-                if (!isLoaded) {
-                    gSPDisplayList(gfx++, GetPicture(shape, isInside));
-                    isLoaded = true;
-                }
-                gSPDisplayList(gfx++, batch->splatDL[i]);
             }
         }
         gSPEndDisplayList(gfx++);
@@ -566,7 +573,7 @@ static void DrawDried(PlayState* play, f32 brightness, DrawPass pass) {
             gSPDisplayList(POLY_OPA_DISP++, batch->allDL[isInside]);
         } else {
             for (k = 0; k < batch->count; k++) {
-                if (isInside && (batch->shapes[k] >= BLOT_COUNT)) {
+                if (isInside && IS_TRACK(batch->shapes[k])) {
                     continue;
                 }
                 gSPDisplayList(POLY_OPA_DISP++, GetPicture(batch->shapes[k], isInside));
@@ -759,6 +766,36 @@ void Splatter_Reset(void) {
     }
 }
 
+// ---- The same in every game ----
+
+// Each game lets the drops of a splash fly and land by itself. With the same start for its randomness, they all do the same.
+static u32 sSavedSeed;
+static s32 sSeedDepth;
+
+static void StartSame(u32 seed) {
+    if (sSeedDepth++ == 0) {
+        sSavedSeed = Rand_Next();
+        Rand_Seed(seed);
+    }
+}
+
+static void EndSame(void) {
+    if (--sSeedDepth == 0) {
+        Rand_Seed(sSavedSeed);
+    }
+}
+
+// After Link_Splat. Positions travel in whole numbers.
+static void StartSplash(Vec3f* pos, Vec3f* at) {
+    *at = *pos;
+    if (Link_IsOn()) {
+        at->x = (s16)pos->x;
+        at->y = (s16)pos->y;
+        at->z = (s16)pos->z;
+    }
+    StartSame(Link_GetSplatSeed());
+}
+
 // The stain points along z, and starts one size behind its position.
 static Splat* PlaceSplat(PlayState* play, Vec3f* pos, Vec3f* n, Vec3f* along, f32 targetSize, f32 stretch, s32 kind) {
     Splat* splat;
@@ -863,6 +900,12 @@ static void AddRun(PlayState* play, Vec3f* pos, Vec3f* n, Vec3f* down, f32 width
 
 static const Vec3f sDown = { 0.0f, -1.0f, 0.0f };
 
+static s32 PickShape(StainShape kind, f32 size) {
+    s32 picture = BloodTextures_Pick(kind, size);
+
+    return (picture < BLOT_COUNT) ? picture : (picture + TRACK_PICTURES);
+}
+
 static void AddSplat(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 size, f32 targetSize, Vec3f* velocity) {
     Splat* splat;
     Vec3f n;
@@ -870,6 +913,7 @@ static void AddSplat(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 size,
     f32 stretch;
     f32 wanted = targetSize;
     s32 isStreak = false;
+    s32 isMirrored = Rand_ZeroOne() < 0.5f;
     s32 isWall;
 
     BloodTextures_Make();
@@ -892,6 +936,12 @@ static void AddSplat(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 size,
         z.y = 0.0f;
         z.z = Math_CosS(angle);
         stretch = 0.8f + (Rand_ZeroOne() * 0.5f);
+        // Most splashes point away from where it came from.
+        if ((velocity != NULL) && ((SQ(velocity->x) + SQ(velocity->z)) > SQ(1.5f))) {
+            angle = Math_Atan2S(velocity->x, velocity->z) + (s16)Rand_CenteredFloat(8000.0f);
+            z.x = Math_SinS(angle);
+            z.z = Math_CosS(angle);
+        }
     }
     // At a flat angle it is drawn out along its path.
     if ((velocity != NULL) && (targetSize < (isWall ? 9.0f : 13.0f))) {
@@ -902,7 +952,7 @@ static void AddSplat(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 size,
         if ((ratio > 0.75f) && (speed > 5.0f)) {
             isStreak = true;
             z = *velocity;
-            stretch = CLAMP(0.75f + (ratio * 0.5f), 1.0f, 2.3f);
+            stretch = CLAMP(0.75f + (ratio * 0.5f), 1.0f, 1.7f);
         }
     }
     splat = PlaceSplat(play, pos, &n, &z, targetSize, stretch, KIND_BLOOD);
@@ -912,14 +962,20 @@ static void AddSplat(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 size,
     targetSize = splat->targetSize;
     splat->size = size * (targetSize / wanted);
     if (isStreak) {
-        splat->shape = BLOT_STREAK;
+        splat->shape = PickShape(STAIN_STREAK, targetSize);
         splat->stretch = splat->targetStretch; // At once
         splat->size = targetSize * 0.8f;
     } else {
-        splat->shape = isWall ? BLOT_WALL : (s32)(Rand_ZeroOne() * (BLOT_WALL - 0.01f));
-        if (isWall && (targetSize < 5.0f) && (Rand_ZeroOne() < 0.6f)) {
-            splat->shape = (s32)(Rand_ZeroOne() * (BLOT_WALL - 0.01f)); // Too little to run down
+        StainShape kind = STAIN_SPLASH;
+
+        if (isWall) {
+            kind = ((targetSize < 5.0f) && (Rand_ZeroOne() < 0.6f)) ? STAIN_SPOT : STAIN_WALL; // Too little to run down
+        } else if ((n.y > 0.6f) && (targetSize > 11.0f)) {
+            kind = STAIN_POOL;
+        } else if (targetSize < 4.5f) {
+            kind = STAIN_SPOT;
         }
+        splat->shape = PickShape(kind, targetSize);
     }
     if (!isWall && (n.y > 0.6f) && (targetSize > 11.0f)) {
         Pool* pool = &sPools[sNextPool];
@@ -935,6 +991,11 @@ static void AddSplat(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 size,
         pool->hasHalo = false;
         pool->streams = 0;
         pool->known = splat->known;
+    }
+    if (isMirrored) {
+        splat->mtx.xx = -splat->mtx.xx;
+        splat->mtx.yx = -splat->mtx.yx;
+        splat->mtx.zx = -splat->mtx.zx;
     }
     if (isWall && (targetSize > 5.0f)) {
         s32 runs = Splatter_ScaleCount((s32)(Rand_ZeroOne() * (1.0f + (targetSize * 0.16f))));
@@ -989,6 +1050,7 @@ static Drop* AddDrop(Vec3f* pos, Vec3f* velocity, f32 size) {
     drop->checkedPos = *pos;
     drop->velocity = *velocity;
     drop->size = size;
+    drop->seed = Rand_Next();
     drop->life = DROP_LIFE;
     drop->isFine = false;
     drop->link = -1;
@@ -1011,11 +1073,13 @@ void Splatter_Drip(Vec3f* pos, Vec3f* velocity, f32 size) {
 
 // Fine drops that are gone before they land
 void Splatter_Fine(Vec3f* pos, s32 count, f32 speed, f32 up) {
+    Vec3f at;
     s32 i;
 
     if (!Blood_IsEnabled() || Link_Splat(SPLAT_FINE, pos, NULL, 0, count, speed, up, 0.0f)) {
         return;
     }
+    StartSplash(pos, &at);
     count = Splatter_ScaleCount(count);
     for (i = 0; i < count; i++) {
         Vec3f velocity;
@@ -1023,8 +1087,9 @@ void Splatter_Fine(Vec3f* pos, s32 count, f32 speed, f32 up) {
         velocity.x = Rand_CenteredFloat(speed * 2.0f);
         velocity.y = up * (0.2f + Rand_ZeroOne());
         velocity.z = Rand_CenteredFloat(speed * 2.0f);
-        AddFineDrop(pos, &velocity, 9 + (s32)(Rand_ZeroOne() * 9.0f));
+        AddFineDrop(&at, &velocity, 9 + (s32)(Rand_ZeroOne() * 9.0f));
     }
+    EndSame();
 }
 
 // Blood holds together: some drops follow each other closely, and the string between them breaks when it gets too long.
@@ -1048,11 +1113,13 @@ static void AddString(Vec3f* pos, Vec3f* velocity, f32 size, s32 count) {
 }
 
 static void SprayAround(Vec3f* pos, s16 yaw, s16 width, s32 count, f32 speed, f32 minSpeed, f32 up, f32 minUp, f32 size) {
+    Vec3f at;
     s32 left;
 
     if (!Blood_IsEnabled()) {
         return;
     }
+    StartSplash(pos, &at);
     left = Splatter_ScaleCount(count);
     while (left > 0) {
         s16 angle = yaw + (s16)Rand_CenteredFloat((u16)width);
@@ -1063,12 +1130,13 @@ static void SprayAround(Vec3f* pos, s16 yaw, s16 width, s32 count, f32 speed, f3
         velocity.x = Math_SinS(angle) * xz;
         velocity.y = up * (minUp + (Rand_ZeroOne() * (1.0f - minUp)));
         velocity.z = Math_CosS(angle) * xz;
-        AddString(pos, &velocity, size, string);
+        AddString(&at, &velocity, size, string);
         left -= string;
     }
     Link_SetQuiet(1);
-    Splatter_Fine(pos, count / 3, speed * 0.6f, up * 0.8f);
+    Splatter_Fine(&at, count / 3, speed * 0.6f, up * 0.8f);
     Link_SetQuiet(-1);
+    EndSame();
 }
 
 // In all directions
@@ -1088,17 +1156,21 @@ void Splatter_Jet(Vec3f* pos, s16 yaw, s32 count, f32 speed, f32 up, f32 size) {
 }
 
 static void ThrowChunks(Vec3f* pos, s32 count, f32 speed, s32 isWood) {
+    Vec3f at;
+
     if (!Blood_IsEnabled() || Link_Splat(isWood ? SPLAT_WOOD : SPLAT_CHUNKS, pos, NULL, 0, count, speed, 0.0f, 0.0f)) {
         return;
     }
-    Gore_Throw(pos, Splatter_ScaleCount(count), speed, isWood);
+    StartSplash(pos, &at);
+    Gore_Throw(&at, Splatter_ScaleCount(count), speed, isWood);
     if (!isWood && (count >= 8)) {
         s32 i;
 
         for (i = 0; i < 5; i++) {
-            Gore_Mist(pos, 13.0f + (Rand_ZeroOne() * 9.0f), 5.0f, NULL);
+            Gore_Mist(&at, 13.0f + (Rand_ZeroOne() * 9.0f), 5.0f, NULL);
         }
     }
+    EndSame();
 }
 
 void Splatter_Chunks(Vec3f* pos, s32 count, f32 speed) {
@@ -1118,14 +1190,16 @@ void Splatter_Exit(PlayState* play, Vec3f* pos, Vec3f* dir, f32 power, s32 isWoo
     f32 reach = 120.0f + (power * 90.0f);
     s32 rays = Splatter_ScaleCount(4 + (s32)(power * 14.0f));
     s32 flesh = 0;
+    Vec3f at;
     s32 i;
 
     if (!Blood_IsEnabled() || Link_Splat(SPLAT_EXIT, pos, dir, 0, isWood, 0.0f, 0.0f, power)) {
         return;
     }
+    StartSplash(pos, &at);
     for (i = 0; i < rays; i++) {
         CollisionPoly* poly;
-        Vec3f from = *pos;
+        Vec3f from = at;
         Vec3f to;
         Vec3f hit;
         Vec3f velocity;
@@ -1147,7 +1221,7 @@ void Splatter_Exit(PlayState* play, Vec3f* pos, Vec3f* dir, f32 power, s32 isWoo
         velocity.z *= 15.0f;
         if (!Surface_LineTest(play, &from, &to, &hit, &poly, &bgId, true, &isDrawn) || !isDrawn || (bgId != BGCHECK_SCENE)) {
             if ((i % 3) == 0) {
-                AddString(pos, &velocity, 5.0f + (power * 3.0f), 3);
+                AddString(&at, &velocity, 5.0f + (power * 3.0f), 3);
             }
             continue;
         }
@@ -1169,7 +1243,8 @@ void Splatter_Exit(PlayState* play, Vec3f* pos, Vec3f* dir, f32 power, s32 isWoo
             Gore_Mist(&hit, 6.0f + (power * 7.0f), 1.5f, &n);
         }
     }
-    Gore_Mist(pos, 6.0f + (power * 8.0f), 3.0f + (power * 2.0f), dir);
+    Gore_Mist(&at, 6.0f + (power * 8.0f), 3.0f + (power * 2.0f), dir);
+    EndSame();
 }
 
 // A puddle that slowly spreads on the floor below
@@ -1193,7 +1268,9 @@ void Splatter_Pool(PlayState* play, Vec3f* pos, f32 size) {
         size *= 1.0f + (sWetness * 0.3f); // The rain spreads it.
     }
     if (Surface_LineTest(play, &above, &below, &hit, &poly, &bgId, false, &isDrawn) && isDrawn && (bgId == BGCHECK_SCENE)) {
+        StartSame(Link_GetSplatSeed());
         AddSplat(play, &hit, poly, size * 0.2f, size, NULL);
+        EndSame();
     }
 }
 
@@ -1420,7 +1497,9 @@ static void EndRun(PlayState* play, Splat* splat) {
     pos.y = splat->mtx.yw + (splat->mtx.yz * length) + 2.0f;
     pos.z = splat->mtx.zw + (splat->mtx.zz * length) + (splat->mtx.zy * 1.5f);
     if (splat->kind == KIND_BLOOD) {
+        Link_SetQuiet(1); // The other games have the same drop.
         Splatter_Pool(play, &pos, splat->puddle);
+        Link_SetQuiet(-1);
     }
 }
 
@@ -1478,6 +1557,7 @@ void Splatter_Update(PlayState* play) {
     s32 hasDried = false;
     s32 i;
 
+    BloodTextures_Update();
     sScene = play->sceneId;
     sLevel = &sLevels[CLAMP(GET_SETTING(u32, "blood_amount"), 0, 2)];
     while (sSplatCount > sLevel->splats) {
@@ -1547,7 +1627,7 @@ void Splatter_Update(PlayState* play) {
         next.z = drop->pos.z + drop->velocity.z;
 
         // Looking for walls is slow, so every drop only does it every other frame, for both frames at once.
-        if (drop->isFine || (((i + play->gameplayFrames) & 1) && (drop->life > 0))) {
+        if (drop->isFine || (((drop->seed + drop->life) & 1) && (drop->life > 0))) {
             drop->pos = next;
             continue;
         }
@@ -1561,7 +1641,9 @@ void Splatter_Update(PlayState* play) {
         }
         // Stains can't follow moving things like doors and lifts.
         if ((bgId == BGCHECK_SCENE) && isDrawn) {
+            StartSame(drop->seed);
             AddSplat(play, &hit, poly, drop->size * 0.7f, drop->size, &drop->velocity);
+            EndSame();
         }
         // Large ones splash up again.
         if ((drop->size > 7.0f) && (drop->velocity.y < -7.0f)) {

@@ -1,6 +1,8 @@
+#include "gun_executions.h"
 #include "flesh.h"
 #include "link.h"
 #include "recompconfig.h"
+#include "vehicle_body.h"
 
 // Lets any jointed NPC lose an arm, a leg or its head.
 //
@@ -93,6 +95,37 @@ static struct {
 static u32 sGripFrame;
 
 static void StretchLimb(s32 limb, const BodyTurn* turn);
+
+// Someone who is posed limb by limb, see gun_executions.c. What each limb is has to be known from before that, because with
+// the arms in the air the head isn't the highest one anymore.
+typedef enum {
+    ROLE_NONE,
+    ROLE_CHEST,
+    ROLE_HEAD,
+    ROLE_ARM,
+    ROLE_FOREARM,
+    ROLE_THIGH,
+    ROLE_SHIN,
+} LimbRole;
+
+typedef struct {
+    u8 isFound;
+    s16 head;
+    s16 waist;
+    u8 role[MAX_LIMBS];
+    s8 side[MAX_LIMBS];
+} LimbRoles;
+
+static LimbRoles sAllRoles[GUN_EXEC_SLOTS];
+static LimbRoles* sRoles; // Of the one who is being drawn
+static const VictimPose* sPose;
+static Frame sPoseBody;
+
+static void PoseLimb(s32 limb);
+
+void Dismember_ForgetPose(s32 slot) {
+    sAllRoles[slot].isFound = false;
+}
 
 static Swell sSwell;
 static s32 sHasSwell;
@@ -190,6 +223,9 @@ RECOMP_HOOK_RETURN("Matrix_TranslateRotateZYX") void Dismember_OnLimbPlaced(void
             }
         } else if (sIsForced && (sLimp > 0.0f)) {
             DropLimb(limb);
+        }
+        if (sIsForced && (sPose != NULL) && sRoles->isFound && (sPose->fade > 0.0f)) {
+            PoseLimb(limb);
         }
         Matrix_Get(&sLimbMtx[limb]);
         if (IsSevered(sData, limb)) {
@@ -586,6 +622,8 @@ static s32 IsPartOf(s32 limb, s32 whole) {
     return false;
 }
 
+static void TurnTo(MtxF* mtx, Vec3f dir, Vec3f target, f32 k);
+
 // Pulls the arm and the leg he holds straight, and lets the others hang and kick.
 static void StretchLimb(s32 limb, const BodyTurn* turn) {
     s32 max = CLAMP(sShapeCount[0] / 3, 1, 6);
@@ -593,9 +631,7 @@ static void StretchLimb(s32 limb, const BodyTurn* turn) {
     MtxF mtx;
     Vec3f dir;
     Vec3f target = { 0.0f, 1.0f, 0.0f };
-    Vec3f axis;
     f32 length;
-    f32 cos;
 
     Matrix_Get(&mtx);
     Matrix_MultVec3f(&sBone[limb], &dir);
@@ -627,6 +663,16 @@ static void StretchLimb(s32 limb, const BodyTurn* turn) {
     } else {
         return;
     }
+    TurnTo(&mtx, dir, target, k);
+    Matrix_Put(&mtx);
+}
+
+// Turns a limb that points to dir part of the way to target. Both have a length of 1, or nearly.
+static void TurnTo(MtxF* mtx, Vec3f dir, Vec3f target, f32 k) {
+    Vec3f axis;
+    f32 length;
+    f32 cos;
+
     if (((dir.x * target.x) + (dir.y * target.y) + (dir.z * target.z)) < -0.8f) {
         // Exactly the other way around. Goes around the side instead.
         target.x += 0.5f;
@@ -650,9 +696,111 @@ static void StretchLimb(s32 limb, const BodyTurn* turn) {
     axis.x = (dir.y * target.z) - (dir.z * target.y);
     axis.y = (dir.z * target.x) - (dir.x * target.z);
     axis.z = (dir.x * target.y) - (dir.y * target.x);
-    RotateColumn(&mtx.xx, &mtx.yx, &mtx.zx, &axis, cos);
-    RotateColumn(&mtx.xy, &mtx.yy, &mtx.zy, &axis, cos);
-    RotateColumn(&mtx.xz, &mtx.yz, &mtx.zz, &axis, cos);
+    RotateColumn(&mtx->xx, &mtx->yx, &mtx->zx, &axis, cos);
+    RotateColumn(&mtx->xy, &mtx->yy, &mtx->zy, &axis, cos);
+    RotateColumn(&mtx->xz, &mtx->yz, &mtx->zz, &axis, cos);
+}
+
+// Around the side of the body, forward
+static void LeanLimb(MtxF* mtx, f32 angle) {
+    f32 sin = Math_SinF(angle);
+    f32 cos = Math_CosF(angle);
+    Vec3f axis = sPoseBody.x;
+
+    axis.x *= sin;
+    axis.y *= sin;
+    axis.z *= sin;
+    RotateColumn(&mtx->xx, &mtx->yx, &mtx->zx, &axis, cos);
+    RotateColumn(&mtx->xy, &mtx->yy, &mtx->zy, &axis, cos);
+    RotateColumn(&mtx->xz, &mtx->yz, &mtx->zz, &axis, cos);
+}
+
+// Seen from the body, with x to the side of this limb
+static Vec3f FromBody(f32 x, f32 y, f32 z) {
+    Vec3f dir = { 0.0f, 0.0f, 0.0f };
+
+    AddScaled(&dir, &sPoseBody.x, x);
+    AddScaled(&dir, &sPoseBody.y, y);
+    AddScaled(&dir, &sPoseBody.z, z);
+    Normalize(&dir);
+    return dir;
+}
+
+static void TurnBone(MtxF* mtx, s32 limb, const Vec3f* target, f32 k) {
+    Vec3f dir;
+
+    if (k <= 0.01f) {
+        return;
+    }
+    dir.x = (mtx->xx * sBone[limb].x) + (mtx->xy * sBone[limb].y) + (mtx->xz * sBone[limb].z);
+    dir.y = (mtx->yx * sBone[limb].x) + (mtx->yy * sBone[limb].y) + (mtx->yz * sBone[limb].z);
+    dir.z = (mtx->zx * sBone[limb].x) + (mtx->zy * sBone[limb].y) + (mtx->zz * sBone[limb].z);
+    if (Normalize(&dir) < 1.0f) {
+        return; // It ends here.
+    }
+    TurnTo(mtx, dir, *target, MIN(k, 1.0f));
+}
+
+static void PoseLimb(s32 limb) {
+    const VictimPose* pose = sPose;
+    s32 role = sRoles->role[limb];
+    f32 fade = pose->fade;
+    f32 side = sRoles->side[limb];
+    f32 time = sGripFrame % 10000;
+    f32 phase = (time * 1.45f) + (limb * 2.1f);
+    Vec3f target;
+    Vec3f drag = pose->hang;
+    MtxF mtx;
+
+    if (role == ROLE_NONE) {
+        return;
+    }
+    Matrix_Get(&mtx);
+    drag.x += Math_SinF(phase) * 0.7f * pose->struggle;
+    drag.z += Math_CosF(phase + limb) * 0.7f * pose->struggle;
+    switch (role) {
+        case ROLE_CHEST:
+            LeanLimb(&mtx, pose->bend * fade);
+            break;
+        case ROLE_HEAD:
+            LeanLimb(&mtx, pose->nod * fade);
+            break;
+        case ROLE_THIGH:
+        case ROLE_SHIN: {
+            s32 isShin = role == ROLE_SHIN;
+            s32 isLoose = (sPoseBody.y.y < 0.8f) || (pose->limp > 0.8f);
+
+            target = FromBody(0.0f, -1.0f, 0.0f);
+            TurnBone(&mtx, limb, &target, pose->stand * (1.0f - pose->kneel) * fade);
+            target = isShin ? FromBody(0.0f, -0.05f, -1.0f) : FromBody(0.0f, -1.0f, 0.12f);
+            TurnBone(&mtx, limb, &target, pose->kneel * fade);
+            if (pose->dance > 0.0f) {
+                f32 swing = Math_SinF((pose->dancePhase + ((side > 0.0f) ? 0.5f : 0.0f)) * 6.2831853f);
+                f32 up = MAX(swing, 0.0f);
+
+                target = isShin ? FromBody(0.0f, -1.0f, -0.9f * up)
+                                : FromBody(0.0f, -1.0f + (0.45f * up), (1.15f * up) - (0.25f * MAX(-swing, 0.0f)));
+                TurnBone(&mtx, limb, &target, pose->dance * fade);
+            }
+            Normalize(&drag);
+            TurnBone(&mtx, limb, &drag,
+                     pose->limp * (1.0f - pose->kneel) * (1.0f - pose->dance) * (isLoose ? 0.9f : 0.12f) * fade);
+            break;
+        }
+        case ROLE_ARM:
+        case ROLE_FOREARM: {
+            f32 wave = Math_SinF((time * 1.9f) + (limb * 2.0f)) * 0.35f * pose->struggle;
+
+            Normalize(&drag);
+            TurnBone(&mtx, limb, &drag, pose->limp * 0.75f * fade);
+            target = (role == ROLE_ARM) ? FromBody(side * 0.85f, 0.55f + wave, 0.1f)
+                                        : FromBody(side * (0.1f + wave), 1.0f, 0.15f + wave);
+            TurnBone(&mtx, limb, &target, pose->hands * fade);
+            break;
+        }
+        default:
+            break;
+    }
     Matrix_Put(&mtx);
 }
 
@@ -675,6 +823,10 @@ static s32 FindHead(Actor* actor, NpcData* data) {
 
     if (actor->id == ACTOR_PLAYER) {
         return ((sLimbCount > PLAYER_LIMB_HEAD) && IsAttached(data, PLAYER_LIMB_HEAD - 1)) ? (PLAYER_LIMB_HEAD - 1) : -1;
+    }
+
+    if ((sPose != NULL) && sRoles->isFound) {
+        return ((sRoles->head > 0) && IsAttached(data, sRoles->head)) ? sRoles->head : -1;
     }
 
     // The head is the limb with the highest joint, seen from the body itself, which may be lying down.
@@ -741,7 +893,8 @@ static s32 ChooseLimb(Actor* actor, NpcData* data, SeverRequest request) {
         if ((i == head) || !IsWholeLimb(data, i)) {
             continue;
         }
-        if ((request == SEVER_ARM) && (sLimbMtx[i].yw < minArmY)) {
+        if ((request == SEVER_ARM) && (((sPose != NULL) && sRoles->isFound) ? (sRoles->role[i] != ROLE_ARM)
+                                                                            : (sLimbMtx[i].yw < minArmY))) {
             continue;
         }
         found++;
@@ -806,6 +959,68 @@ static s32 FindEnd(s32 limb) {
         }
     }
     return limb;
+}
+
+static void GetPoseBody(Actor* actor) {
+    static Vec3f sAxes[] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+
+    Matrix_Push();
+    Matrix_RotateYS(actor->shape.rot.y, MTXMODE_NEW);
+    Matrix_RotateXS(actor->shape.rot.x, MTXMODE_APPLY);
+    Matrix_RotateZS(actor->shape.rot.z, MTXMODE_APPLY);
+    Matrix_MultVec3f(&sAxes[0], &sPoseBody.x);
+    Matrix_MultVec3f(&sAxes[1], &sPoseBody.y);
+    Matrix_MultVec3f(&sAxes[2], &sPoseBody.z);
+    Matrix_Pop();
+}
+
+static void FindRoles(Actor* actor, NpcData* data) {
+    s32 head = FindHead(actor, data);
+    s32 waist = FindWaist(actor, data);
+    s32 i;
+
+    bzero(sRoles, sizeof(*sRoles));
+    for (i = 1; i < sLimbCount; i++) {
+        s32 isUpper = (waist > 0) ? IsPartOf(i, waist) : ((sLimbMtx[i].yw - actor->world.pos.y) > (data->dimHeight * 0.45f));
+        s32 end;
+        s32 lower;
+        Vec3f way;
+        f32 side;
+
+        if ((i == head) || !IsWholeLimb(data, i)) {
+            continue;
+        }
+        end = FindEnd(i);
+        way.x = sLimbMtx[end].xw - sLimbMtx[i].xw;
+        way.y = sLimbMtx[end].yw - sLimbMtx[i].yw;
+        way.z = sLimbMtx[end].zw - sLimbMtx[i].zw;
+        if ((SQ(way.x) + SQ(way.y) + SQ(way.z)) < SQ(5.0f)) {
+            continue; // Hair, or a bag
+        }
+        way.x = sLimbMtx[i].xw - actor->world.pos.x;
+        way.y = sLimbMtx[i].yw - actor->world.pos.y;
+        way.z = sLimbMtx[i].zw - actor->world.pos.z;
+        side = (Dot(&way, &sPoseBody.x) > 0.0f) ? 1.0f : -1.0f;
+        sRoles->role[i] = isUpper ? ROLE_ARM : ROLE_THIGH;
+        sRoles->side[i] = side;
+        for (lower = i + 1; lower < sLimbCount; lower++) {
+            if ((sParent[lower] == i) && (sShapeCount[lower] > 0) && (sJointPos[lower].x == sBone[i].x) &&
+                (sJointPos[lower].y == sBone[i].y) && (sJointPos[lower].z == sBone[i].z)) {
+                sRoles->role[lower] = isUpper ? ROLE_FOREARM : ROLE_SHIN;
+                sRoles->side[lower] = side;
+                break;
+            }
+        }
+    }
+    if (head > 0) {
+        sRoles->role[head] = ROLE_HEAD;
+    }
+    if (waist > 0) {
+        sRoles->role[waist] = ROLE_CHEST;
+    }
+    sRoles->head = head;
+    sRoles->waist = waist;
+    sRoles->isFound = true;
 }
 
 static void FindGrip(Actor* actor, NpcData* data) {
@@ -972,6 +1187,10 @@ static void SeverLimb(PlayState* play, Actor* actor, NpcData* data, s32 limb, s3
     piece->velocity.y = (6.0f + (Rand_ZeroOne() * 4.0f)) * ((force + 1.0f) * 0.5f);
     piece->velocity.z = Math_CosS(yaw) * 4.0f * force;
     piece->bleedTimer = STUMP_BLEED_FRAMES;
+    if ((sPose != NULL) && sPose->isGentle) {
+        piece->velocity.y *= 0.15f; // Just lets go
+        piece->spinSpeed /= 4;
+    }
     data->pieceCount++;
 
     if (data->severRequest == SEVER_ALL) {
@@ -995,7 +1214,9 @@ static void Sever(PlayState* play, Actor* actor, NpcData* data) {
     Actor_PlaySfx(actor, NA_SE_EN_CUTBODY);
 
     if (data->severRequest == SEVER_HALF) {
-        s32 waist = IsGripped() ? sGrip.waist : FindWaist(actor, data);
+        s32 waist = IsGripped()                              ? sGrip.waist
+                    : ((sPose != NULL) && sRoles->isFound) ? sRoles->waist
+                                                             : FindWaist(actor, data);
 
         if (waist > 0) {
             SeverHalf(actor, data, waist);
@@ -1022,10 +1243,12 @@ static void Sever(PlayState* play, Actor* actor, NpcData* data) {
     }
     if (data->severRequest == SEVER_ALL) {
         // Every loose piece means drawing the whole NPC once more, so this is what costs the most.
-        SeverLimb(play, actor, data, FindHead(actor, data), true, 2.0f);
+        f32 force = ((sPose != NULL) && sPose->isGentle) ? 0.15f : 1.0f;
+
+        SeverLimb(play, actor, data, FindHead(actor, data), true, 2.0f * force);
         for (i = 1; (i < sLimbCount) && (data->pieceCount < Splatter_GetMaxPieces()); i++) {
             if (IsWholeLimb(data, i)) {
-                SeverLimb(play, actor, data, i, false, 1.6f + (Rand_ZeroOne() * 1.4f));
+                SeverLimb(play, actor, data, i, false, (1.6f + (Rand_ZeroOne() * 1.4f)) * force);
             }
         }
     } else if ((data->severRequest == SEVER_NEAR) || (data->severRequest == SEVER_NEAR_BURST)) {
@@ -1548,13 +1771,19 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
     s32 isDying = data->state == NPC_STATE_DYING;
     s32 isGripped = sGrip.actor == actor;
     s32 hasBody;
+    s32 slot = 0;
     s32 i;
 
     if (data->originalDraw == NULL) {
         return; // Nobody this mod has taken over
     }
+    sPose = GunExec_GetPose(actor, &slot);
+    sRoles = &sAllRoles[slot];
+    if (sPose != NULL) {
+        GetPoseBody(actor);
+    }
     sHasSwell = Sprout_GetSwell(actor, &sSwell);
-    if (!isGripped && !sHasSwell && (data->pieceCount == 0) && (data->severRequest == SEVER_NONE) && !isDying &&
+    if (!isGripped && (sPose == NULL) && !sHasSwell && (data->pieceCount == 0) && (data->severRequest == SEVER_NONE) && !isDying &&
         (data->state != NPC_STATE_EXECUTED)) { // The sword has to find the head.
         if (!data->isEaten) {
             data->originalDraw(actor, play);
@@ -1654,7 +1883,7 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
     }
 
     // The body comes last, because draw functions also store positions that the game uses later.
-    sIsForced = sIsKnown && (isDying || isGripped);
+    sIsForced = sIsKnown && (isDying || isGripped || (sPose != NULL));
     sGripFrame = play->gameplayFrames;
     sLimp = data->limp * data->limp * (3.0f - (2.0f * data->limp));
     sBodyFloorY = actor->world.pos.y;
@@ -1699,6 +1928,9 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
     sHasSwell = false;
     if (isGripped && !sGrip.isFound && data->isSkeletonKnown) {
         FindGrip(actor, data);
+    }
+    if ((sPose != NULL) && !sRoles->isFound && data->isSkeletonKnown && (sLimbCount <= MAX_LIMBS)) {
+        FindRoles(actor, data);
     }
     if (!isDying && data->isSkeletonKnown) {
         // For headshots. The joint is the neck, so the middle of the head is a bit further up.

@@ -1,6 +1,6 @@
 [manifest]
 id = "mm_recomp_attack_all_npcs"
-version = "2.29.0"
+version = "2.32.0"
 display_name = "Clock Town Community Update"
 description = """
 A big update for Clock Town and the world around it, with new things to find, new ways to get around and more life in the streets. Best discovered by playing. \
@@ -135,7 +135,7 @@ default = "On"
 [[manifest.config_options]]
 id = "executions"
 name = "Executions"
-description = "NPCs drop to their knees when their health runs out. Hit them with your sword to finish them off, or with your fists as a Zora. Guards do this less often. When off, they die right away."
+description = "NPCs drop to their knees when their health runs out. Hit them with your sword to finish them off, or with your fists as a Zora. With a gun out, stand right in front of someone and hold B. Guards do this less often. When off, they die right away."
 type = "Enum"
 options = [ "On", "Off" ]
 default = "On"

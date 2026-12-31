@@ -1,4 +1,6 @@
+#include "gun_executions.h"
 #include "link.h"
+#include "blood_textures.h"
 #include "zora_show.h"
 #include "guns.h"
 #include "recompconfig.h"
@@ -546,11 +548,23 @@ static s16 ToFixed(f32 value, f32 scale) {
     return (s16)CLAMP(value * scale, -32000.0f, 32000.0f);
 }
 
+static u32 sSplatSeed;
+static s32 sIsShowingSplat; // One of the others made it.
+
+u32 Link_GetSplatSeed(void) {
+    return sSplatSeed;
+}
+
 s32 Link_Splat(SplatKind kind, Vec3f* pos, Vec3f* dir, s16 yaw, s32 count, f32 speed, f32 up, f32 size) {
     u32* words;
+    u32 seed;
 
     if (sIsMuted) {
         return true;
+    }
+    seed = ((Rand_Next() >> 8) & 0xFFFF) | 1; // Always, so that everyone uses up as many
+    if (!sIsShowingSplat) {
+        sSplatSeed = seed;
     }
     if (!Link_CanSend() || (sSplatCount >= MAX_SPLATS)) {
         return false;
@@ -562,10 +576,10 @@ s32 Link_Splat(SplatKind kind, Vec3f* pos, Vec3f* dir, s16 yaw, s32 count, f32 s
         words[2] = LINK_PACK(ToFixed(dir->x, 16000.0f), ToFixed(dir->y, 16000.0f));
         words[3] = LINK_PACK(ToFixed(dir->z, 16000.0f), ToFixed(size, 64.0f));
     } else {
-        words[2] = LINK_PACK(yaw, 0);
+        words[2] = LINK_PACK(yaw, sSplatSeed);
         words[3] = LINK_PACK(0, ToFixed(size, 64.0f));
     }
-    words[4] = LINK_PACK(ToFixed(speed, 256.0f), ToFixed(up, 256.0f));
+    words[4] = LINK_PACK(ToFixed(speed, 256.0f), (dir != NULL) ? (s32)sSplatSeed : ToFixed(up, 256.0f));
     return false;
 }
 
@@ -591,6 +605,8 @@ static void ShowSplats(PlayState* play, u32* words, s32 size) {
         pos.x = LINK_LOW(words[0]);
         pos.y = LINK_HIGH(words[1]);
         pos.z = LINK_LOW(words[1]);
+        sSplatSeed = (((words[0] >> 24) == SPLAT_EXIT) ? words[4] : words[2]) & 0xFFFF;
+        sIsShowingSplat = sSplatSeed != 0; // Older versions don't send it.
         switch (words[0] >> 24) {
             case SPLAT_SPRAY:
                 Splatter_Spray(&pos, count, speed, up, much);
@@ -622,6 +638,7 @@ static void ShowSplats(PlayState* play, u32* words, s32 size) {
             default:
                 break;
         }
+        sIsShowingSplat = false;
     }
 }
 
@@ -1151,8 +1168,11 @@ RECOMP_EXPORT void AttackNpcs_LinkPeer(s32 peer, Player* friend, u32 flags, u32 
             u32 isStopped = DebugMenu_IsClockStopped();
 
             Link_SendTo(peer, LINK_CLOCK, &isStopped, 1);
+            u32 seed = BloodTextures_GetSeed();
+
             SendSettings(peer);
             SendRules(peer);
+            Link_SendTo(peer, LINK_BLOOD_SEED, &seed, 1);
             if (Wanted_GetSwitch() >= 0) {
                 u32 isOn = Wanted_GetSwitch();
 
@@ -1276,6 +1296,12 @@ RECOMP_EXPORT void AttackNpcs_LinkGive(PlayState* play, u32* words, s32 size, s3
         }
         return;
     }
+    if (event == LINK_BLOOD_SEED) {
+        if (sHasJoined && (peer == 0) && (size == 1)) {
+            BloodTextures_SetSeed(words[1]);
+        }
+        return;
+    }
     if (event == LINK_RULES) {
         if (sHasJoined && (peer == 0) && (size == 1)) {
             sIsHostPvp = words[1] != 0;
@@ -1378,6 +1404,9 @@ RECOMP_EXPORT void AttackNpcs_LinkGive(PlayState* play, u32* words, s32 size, s3
             break;
         case LINK_ZORA:
             ZoraShow_OnLink(play, peer, words, size);
+            break;
+        case LINK_GUN_MOVE:
+            GunExec_OnLink(play, peer, words, size);
             break;
         case LINK_PVP:
             if (size == 2) {

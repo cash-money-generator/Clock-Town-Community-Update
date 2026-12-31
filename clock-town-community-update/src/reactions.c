@@ -1,3 +1,4 @@
+#include "gun_executions.h"
 #include "base.h"
 #include "link.h"
 #include "recompconfig.h"
@@ -225,6 +226,13 @@ static VoiceType GetVoiceType(Actor* actor) {
         default:
             return VOICE_MAN;
     }
+}
+
+// Not a dog, a cow, a frog or something like that
+s32 Reactions_HasHands(Actor* actor) {
+    VoiceType voice = GetVoiceType(actor);
+
+    return (voice != VOICE_DOG) && (voice != VOICE_COW) && (voice != VOICE_FROG) && (voice != VOICE_NONE);
 }
 
 typedef enum {
@@ -1845,8 +1853,9 @@ static void RunNpc(Actor* thisx, PlayState* play) {
     }
 
     if (data->state == NPC_STATE_EXECUTED) {
-        if (Grab_IsVictim(thisx) || Izuna_IsVictim(thisx) || Burrow_IsVictim(thisx) || Sprout_IsHost(thisx)) {
-            return; // Moved by goron_grab.c, izuna.c, burrow.c or sprout.c
+        if (Grab_IsVictim(thisx) || Izuna_IsVictim(thisx) || GunExec_IsVictim(thisx) || Burrow_IsVictim(thisx) ||
+            Sprout_IsHost(thisx)) {
+            return; // Moved by goron_grab.c, izuna.c, gun_executions.c, burrow.c or sprout.c
         }
         if (Execution_IsActive()) {
             ApplyPose(thisx, data);
@@ -1999,7 +2008,8 @@ static void Npc_Draw(Actor* thisx, PlayState* play) {
         func_800AE5A0(play);
     }
 
-    if (data->state == NPC_STATE_DOWNED) {
+    // Not while someone else is already busy with them
+    if ((data->state == NPC_STATE_DOWNED) && (GunExec_GetPose(thisx, &i) == NULL)) {
         DrawDeathblowMarker(play, thisx, data);
     }
 

@@ -1,4 +1,5 @@
 #include "blood_textures.h"
+#include "ultra64.h"
 
 // Pictures of blood, made once when they are needed. The brightness is how thick and shiny it is, from the dark line where it
 // dries first to the light on its edge, and the alpha is the shape. Every blot has a second picture of only its inside, without an
@@ -9,12 +10,12 @@
 #define FINGERS 9
 #define SPOTS 9
 
-static u8 sBlots[BLOT_COUNT][SIZE * SIZE] __attribute__((aligned(8)));
-static u8 sInsides[BLOT_COUNT][SIZE * SIZE] __attribute__((aligned(8)));
+static u8 sBlots[PICTURE_COUNT][SIZE * SIZE] __attribute__((aligned(8)));
+static u8 sInsides[PICTURE_COUNT][SIZE * SIZE] __attribute__((aligned(8)));
 static u8 sCloud[SIZE * SIZE] __attribute__((aligned(8)));
 static u8 sRing[RING_SIZE * RING_SIZE] __attribute__((aligned(8)));
-static Gfx sBlotDL[BLOT_COUNT][10];
-static Gfx sInsideDL[BLOT_COUNT][10];
+static Gfx sBlotDL[PICTURE_COUNT][10];
+static Gfx sInsideDL[PICTURE_COUNT][10];
 static Gfx sCloudDL[10];
 static Gfx sRingDL[10];
 static u8 sDrop[RING_SIZE * RING_SIZE] __attribute__((aligned(8)));
@@ -24,6 +25,11 @@ static Gfx sDropDL[10];
 static Gfx sPuffDL[10];
 static Gfx sShineDL[10];
 static s32 sIsMade;
+static u8 sIsPictureMade[PICTURE_COUNT];
+static u8 sIsPictureOld[PICTURE_COUNT]; // It can be used, but it is from before the seed changed.
+static s32 sNextPicture = PICTURE_PREMADE;
+static u32 sSeed;
+static s32 sTries; // Of the picture that is being made
 
 static f32 Smooth(f32 x) {
     x = CLAMP(x, 0.0f, 1.0f);
@@ -45,6 +51,8 @@ static f32 InsideLine(f32 x, f32 y, f32 x0, f32 y0, f32 x1, f32 y1, f32 width0, 
 
     return width0 + ((width1 - width0) * t) - sqrtf(SQ(x - x0 - (dx * t)) + SQ(y - y0 - (dy * t)));
 }
+
+#include "blood_shapes.h"
 
 static f32 Rand(s32 blot, s32 i, f32 min, f32 max) {
     return min + ((max - min) * Texture_Hash(i, blot, 77));
@@ -127,37 +135,31 @@ static u8 Pack(f32 intensity, f32 alpha) {
     return ((u8)(CLAMP(intensity, 0.0f, 1.0f) * 15.49f) << 4) | (u8)(CLAMP(alpha, 0.0f, 1.0f) * 15.49f);
 }
 
-static void MakeBlot(s32 blot) {
-    static f32 sInside[SIZE * SIZE];
+// From sField
+static void Shade(s32 picture, s32 noise) {
     s32 x;
     s32 y;
 
     for (y = 0; y < SIZE; y++) {
         for (x = 0; x < SIZE; x++) {
-            sInside[(y * SIZE) + x] = GetInside(blot, (((x + 0.5f) / SIZE) - 0.5f) * 2.0f * BLOT_EXTENT,
-                                                (((y + 0.5f) / SIZE) - 0.5f) * 2.0f * BLOT_EXTENT);
-        }
-    }
-    for (y = 0; y < SIZE; y++) {
-        for (x = 0; x < SIZE; x++) {
-            f32 inside = sInside[(y * SIZE) + x];
+            f32 inside = sField[(y * SIZE) + x];
             f32 deep = Smooth(inside / 0.20f);
-            f32 slopeX = sInside[(y * SIZE) + MIN(x + 1, SIZE - 1)] - sInside[(y * SIZE) + MAX(x - 1, 0)];
-            f32 slopeY = sInside[(MIN(y + 1, SIZE - 1) * SIZE) + x] - sInside[(MAX(y - 1, 0) * SIZE) + x];
+            f32 slopeX = sField[(y * SIZE) + MIN(x + 1, SIZE - 1)] - sField[(y * SIZE) + MAX(x - 1, 0)];
+            f32 slopeY = sField[(MIN(y + 1, SIZE - 1) * SIZE) + x] - sField[(MAX(y - 1, 0) * SIZE) + x];
             f32 light = CLAMP((slopeX + (slopeY * 0.6f)) * 9.0f, 0.0f, 1.0f); // On the side of the edge that faces it
             f32 edge = 1.0f - MIN(fabsf(inside - 0.10f) / 0.07f, 1.0f);
-            f32 uneven = Texture_Noise(x / 5.0f, y / 5.0f, 13, 13, blot + 9) - 0.5f;
+            f32 uneven = Texture_Noise(x / 5.0f, y / 5.0f, 13, 13, noise + 9) - 0.5f;
             f32 alpha = Smooth((inside / 0.07f) + 0.5f);
 
             if ((x == 0) || (y == 0) || (x == (SIZE - 1)) || (y == (SIZE - 1))) {
                 alpha = 0.0f;
             }
-            sBlots[blot][(y * SIZE) + x] = Pack(0.33f + (deep * 0.31f) + (uneven * 0.16f * deep) + (light * edge * 0.55f),
+            sBlots[picture][(y * SIZE) + x] = Pack(0.33f + (deep * 0.31f) + (uneven * 0.16f * deep) + (light * edge * 0.55f),
                                                 alpha * (0.80f + (deep * 0.20f)));
             // Its border must be as bright as every other one: two of these on top of each other mustn't show. Only towards the
             // middle there are some soft waves.
-            uneven = Texture_Noise(x / 9.0f, y / 9.0f, 8, 8, blot + 17) - 0.5f;
-            sInsides[blot][(y * SIZE) + x] = Pack(0.62f + (uneven * 0.55f * Smooth((inside - 0.16f) / 0.28f)),
+            uneven = Texture_Noise(x / 9.0f, y / 9.0f, 8, 8, noise + 17) - 0.5f;
+            sInsides[picture][(y * SIZE) + x] = Pack(0.62f + (uneven * 0.55f * Smooth((inside - 0.16f) / 0.28f)),
                                                   (alpha > 0.0f) ? Smooth((inside - 0.05f) / 0.13f) : 0.0f);
         }
     }
@@ -169,6 +171,142 @@ static void MakeLoad(Gfx* gfx, u8* texture, s32 size, s32 mode, s32 mask) {
     gSPEndDisplayList(gfx++);
 }
 
+static void MakeLoads(s32 picture) {
+    MakeLoad(sBlotDL[picture], sBlots[picture], SIZE, G_TX_CLAMP, G_TX_NOMASK);
+    MakeLoad(sInsideDL[picture], sInsides[picture], SIZE, G_TX_CLAMP, G_TX_NOMASK);
+}
+
+static void MakeBlot(s32 blot) {
+    s32 x;
+    s32 y;
+
+    for (y = 0; y < SIZE; y++) {
+        for (x = 0; x < SIZE; x++) {
+            sField[(y * SIZE) + x] = GetInside(blot, PixelToPlace(x), PixelToPlace(y));
+        }
+    }
+    Shade(blot, blot);
+    MakeLoads(blot);
+}
+
+// Whether there is blood everywhere around the middle. The shine of a pool lies there.
+static s32 IsSolid(void) {
+    s32 i;
+
+    for (i = 0; i < 12; i++) {
+        f32 angle = i * (FULL_TURN / 12.0f);
+
+        if (sField[(PlaceToPixel(Math_CosF(angle) * 0.5f) * SIZE) + PlaceToPixel(Math_SinF(angle) * 0.5f)] < 0.03f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// With isPart it may need more calls until it is there, so that none of them takes long.
+static s32 MakePicture(s32 picture, s32 isPart) {
+    // The ones that looked best
+    static const u8 sPremadeSeeds[] = { 7, 29, 23, 17, 5, 19, 7, 35, 57, 65, 12, 15, 36, 44 };
+    u32 seed = (sSeed * 31) + (picture * 1009);
+
+    if (picture < PICTURE_PUDDLE) {
+        seed = sPremadeSeeds[picture - PICTURE_PREMADE];
+        MakeShape(picture - PICTURE_PREMADE, seed);
+    } else if (picture < PICTURE_SPLASH) {
+        s32 try = isPart ? sTries : 0;
+
+        for (; try < 8; try++) {
+            MakeShape(SHAPE_RANDOM_PUDDLE, seed + try);
+            if (IsSolid()) {
+                break;
+            }
+            if (isPart && (try < 7)) {
+                sTries = try + 1;
+                return false;
+            }
+        }
+        if (isPart) {
+            sTries = 0;
+        }
+    } else {
+        MakeShape((picture < PICTURE_STREAK) ? SHAPE_RANDOM_SPLASH : (picture < PICTURE_WALL) ? SHAPE_RANDOM_STREAK : SHAPE_RANDOM_WALL,
+                  seed);
+    }
+    Shade(picture, seed & 1023);
+    MakeLoads(picture);
+    sIsPictureMade[picture] = true;
+    sIsPictureOld[picture] = false;
+    return true;
+}
+
+// All at once would take too long.
+void BloodTextures_Update(void) {
+    if (sIsMade && (sNextPicture < PICTURE_COUNT)) {
+        if ((sIsPictureMade[sNextPicture] && !sIsPictureOld[sNextPicture]) || MakePicture(sNextPicture, true)) {
+            sNextPicture++;
+        }
+    }
+}
+
+u32 BloodTextures_GetSeed(void) {
+    if (sSeed == 0) {
+        sSeed = (u32)osGetTime() ^ Rand_Next();
+        sSeed = MAX(sSeed, 1);
+    }
+    return sSeed;
+}
+
+void BloodTextures_SetSeed(u32 seed) {
+    s32 i;
+
+    if ((seed == 0) || (seed == sSeed)) {
+        return;
+    }
+    sSeed = seed;
+    sTries = 0;
+    sNextPicture = PICTURE_PUDDLE;
+    for (i = PICTURE_PUDDLE; i < PICTURE_COUNT; i++) {
+        sIsPictureOld[i] = true;
+    }
+}
+
+static s32 PickFrom(s32 first, s32 count, f32 random) {
+    return first + CLAMP((s32)(random * count), 0, count - 1);
+}
+
+// More than half are random ones. It always takes the same numbers from the game's randomness.
+s32 BloodTextures_Pick(StainShape kind, f32 size) {
+    static const u8 sPools[] = { 0, 1, 2, 3, PICTURE_PREMADE + SHAPE_PUDDLE, PICTURE_PREMADE + SHAPE_PUDDLE, PICTURE_PREMADE + SHAPE_CROWN };
+    static const u8 sSplashes[] = {
+        PICTURE_PREMADE + SHAPE_BURST, PICTURE_PREMADE + SHAPE_CROWN,    PICTURE_PREMADE + SHAPE_SPRAY,
+        PICTURE_PREMADE + SHAPE_SPRAY, PICTURE_PREMADE + SHAPE_ONE_SIDE, PICTURE_PREMADE + SHAPE_CAST_OFF,
+        PICTURE_PREMADE + SHAPE_CLOTS, 0, 1, 2, 3,
+        // Only for the larger ones
+        PICTURE_PREMADE + SHAPE_ARMS, PICTURE_PREMADE + SHAPE_TWIN, PICTURE_PREMADE + SHAPE_GAPS,
+    };
+    static const u8 sWalls[] = { PICTURE_PREMADE + SHAPE_WALL_BURST, PICTURE_PREMADE + SHAPE_WALL_CURTAIN,
+                                 PICTURE_PREMADE + SHAPE_WALL_SPRAY, BLOT_WALL };
+    s32 isRandom = Rand_ZeroOne() < 0.62f;
+    f32 random = Rand_ZeroOne();
+
+    if (kind == STAIN_POOL) {
+        return isRandom ? PickFrom(PICTURE_PUDDLE, PUDDLE_PICTURES, random) : sPools[PickFrom(0, ARRAY_COUNT(sPools), random)];
+    }
+    if (kind == STAIN_SPLASH) {
+        return isRandom ? PickFrom(PICTURE_SPLASH, SPLASH_PICTURES, random)
+                        : sSplashes[PickFrom(0, ARRAY_COUNT(sSplashes) - ((size > 7.5f) ? 0 : 3), random)];
+    }
+    if (kind == STAIN_SPOT) {
+        // There are many of these, so they share a few pictures: that is faster to draw.
+        return isRandom ? PickFrom(PICTURE_PUDDLE, 8, random) : PickFrom(0, BLOT_WALL, random);
+    }
+    if (kind == STAIN_STREAK) {
+        return isRandom ? PickFrom(PICTURE_STREAK, (size < 4.0f) ? 8 : STREAK_PICTURES, random)
+                        : ((random < 0.67f) ? (PICTURE_PREMADE + SHAPE_COMET) : BLOT_STREAK);
+    }
+    return isRandom ? PickFrom(PICTURE_WALL, WALL_PICTURES, random) : sWalls[PickFrom(0, ARRAY_COUNT(sWalls), random)];
+}
+
 void BloodTextures_Make(void) {
     s32 i;
     s32 x;
@@ -178,10 +316,10 @@ void BloodTextures_Make(void) {
         return;
     }
     sIsMade = true;
+    BloodTextures_GetSeed();
     for (i = 0; i < BLOT_COUNT; i++) {
         MakeBlot(i);
-        MakeLoad(sBlotDL[i], sBlots[i], SIZE, G_TX_CLAMP, G_TX_NOMASK);
-        MakeLoad(sInsideDL[i], sInsides[i], SIZE, G_TX_CLAMP, G_TX_NOMASK);
+        sIsPictureMade[i] = true;
     }
     for (y = 0; y < SIZE; y++) {
         for (x = 0; x < SIZE; x++) {
@@ -230,10 +368,16 @@ void BloodTextures_Make(void) {
 }
 
 Gfx* BloodTextures_GetBlot(s32 blot) {
+    if (!sIsPictureMade[blot]) {
+        MakePicture(blot, false);
+    }
     return sBlotDL[blot];
 }
 
 Gfx* BloodTextures_GetInside(s32 blot) {
+    if (!sIsPictureMade[blot]) {
+        MakePicture(blot, false);
+    }
     return sInsideDL[blot];
 }
 

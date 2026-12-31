@@ -227,8 +227,8 @@ static void UpdateKeys(PlayState* play, Input* input, u32 mode) {
             // Neither the sword nor anything else
         } else if (mode & MODE_GUN) {
             mouse = HELD(KEY_ATTACK) | (HELD(KEY_AIM) << 1);
-            if (isReload && PRESSED(KEY_RELOAD)) {
-                Hold(input, BTN_B, true);
+            if (isReload) { // Held as long as the key, for the executions
+                Hold(input, BTN_B, PRESSED(KEY_RELOAD));
             }
             if (PRESSED(KEY_NEXT_GUN)) {
                 AttackNpcs_SwitchGun(1);

@@ -1,6 +1,6 @@
 [manifest]
 id = "mm_recomp_attack_all_npcs_mouse"
-version = "2.3.0"
+version = "2.3.1"
 display_name = "Keys and Mouse"
 description = """
 Moves the camera with the mouse, and gives everything that normally takes two buttons a key of its own. \

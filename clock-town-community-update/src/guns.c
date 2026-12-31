@@ -1,3 +1,4 @@
+#include "gun_executions.h"
 #include "base.h"
 #include "link.h"
 #include "guns.h"
@@ -24,6 +25,8 @@ RECOMP_IMPORT("*", void recomp_get_inverted_axes(s32* x, s32* y));
 extern Gfx* gPlayerLeftHandClosedDLs[];
 extern Gfx* gPlayerSwordSheaths[];
 extern Gfx* gPlayerRightHandClosedDLs[];
+extern Gfx* gPlayerLeftHandOpenDLs[];
+extern Gfx* gPlayerRightHandOpenDLs[];
 extern u8 gCounterDigit0Tex[];
 extern u8 gAmmoDigit0Tex[];
 
@@ -168,6 +171,7 @@ static u8 sHiddenItems[QUICK_BUTTONS];
 static s16 sAmmo[GUN_MAX] = { 30, 6, 8, 5, 99 };
 static s16 sFlameTime; // Since it started
 static s16 sFlameFade;
+static s32 sIsSceneBurning; // The flamethrower is used in an execution.
 static MtxF sBackMtx;
 static s32 sHasBackMtx;
 static Actor* sTraceIgnored;
@@ -263,6 +267,10 @@ static Gfx** sSavedSheathDLs;
 static u8 sSavedSheath;
 static Gfx* sSavedScabbard[2];
 static s32 sHiddenScabbard; // Which sword it's for, or 0
+static s32 sIsPlaying;      // An execution decides where the gun is.
+static GunScene sScene;
+static s16 sHoldB; // How long he has held it with someone in front of him, or 0
+#define HOLD_TIME 8
 
 // Everything that decides what the other player looks like with a gun. It takes the place of our own while he is drawn.
 typedef struct {
@@ -286,6 +294,8 @@ typedef struct {
     u32 sGunFrame;
     f32 sRecoil[RECOIL_MAX];
     GunLook sLook;
+    s32 sIsPlaying;
+    GunScene sScene;
 } Hands;
 
 static Hands sAllHands[LINK_PEERS];
@@ -320,7 +330,12 @@ s32 Guns_AreAimed(void) {
 
 void Guns_Reset(void) {
     sIsActive = sIsAiming = sHasCamera = false;
-    sHasGunMtx = sIsPosed = false;
+    sHasGunMtx = sIsPosed = sIsPlaying = false;
+    sHoldB = 0;
+    for (gLinkPeer = 0; gLinkPeer < LINK_PEERS; gLinkPeer++) {
+        sTheirHands.sIsPlaying = false;
+    }
+    gLinkPeer = 0;
     sReload = sSwap = sTrigger = sHip = sFlash = sPumpTimer = sLightTimer = 0;
     sAim = sZoom = sKick = sPump = sShake = sBlast = sDrum = sBack = sHeat = 0.0f;
     bzero(sRecoil, sizeof(sRecoil));
@@ -627,7 +642,7 @@ void Guns_PreUpdate(PlayState* play) {
         }
         sIsAiming = false;
         sIsHeld = false;
-        sTrigger = sHip = sReload = 0;
+        sTrigger = sHip = sReload = sHoldB = 0;
         return;
     }
 
@@ -637,8 +652,29 @@ void Guns_PreUpdate(PlayState* play) {
     if (CHECK_BTN_ALL(press, BTN_R) || (click & MOUSE_FIRE)) {
         sTrigger = 5;
     }
+    // With someone right in front of him, B has to be let go again for a reload. Held down, it's an execution.
     if (CHECK_BTN_ALL(press, BTN_B)) {
-        StartReload();
+        if (!CHECK_BTN_ALL(input->cur.button, BTN_L) && (sReload == 0) && (sSwap == 0) &&
+            GunExec_CanStart(play, player, sGun, sAmmo[sGun])) {
+            sHoldB = 1;
+        } else {
+            StartReload();
+        }
+    } else if (sHoldB > 0) {
+        if (!CHECK_BTN_ALL(input->cur.button, BTN_B)) {
+            sHoldB = 0;
+            StartReload();
+        } else if (++sHoldB > HOLD_TIME) {
+            sHoldB = 0;
+            if (GunExec_TryStart(play, player, sGun, sAmmo[sGun])) {
+                sIsActive = sIsAiming = sIsHeld = false;
+                sTrigger = sHip = 0;
+                input->press.button &= ~taken;
+                input->cur.button &= ~taken;
+                return;
+            }
+            StartReload();
+        }
     }
     // Without the analog camera setting, the right stick also presses the C buttons.
     ReadCameraStick(&stickX, &stickY);
@@ -2272,7 +2308,9 @@ void Guns_PostUpdate(PlayState* play) {
     if (sIsActive && !CanUseGuns(play, player)) {
         sIsActive = sIsAiming = false;
     }
-    if (!sIsActive || (sGun != GUN_FLAMER)) {
+    if (sIsSceneBurning) {
+        sIsSceneBurning = false;
+    } else if (!sIsActive || (sGun != GUN_FLAMER)) {
         if (sFlameFade > 0) {
             sFlameFade--;
             GunSound_FadeFlame();
@@ -2438,31 +2476,11 @@ static void HideSheath(Player* player) {
     }
 }
 
-void Guns_BeforePlayerDraw(PlayState* play, Player* player) {
-    static const Frame sWorld = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
-    Vec3s* joints = player->skelAnime.jointTable;
-    const FormShape* shape = &sShapes[player->transformation];
-    GunPose pose;
-    f32 turn;
-    f32 yaw;
-    f32 keep;
-    Frame root;
-    Frame upper;
+static void SaveLook(Player* player) {
     s32 i;
 
-    sIsPosed = false;
-    sHasGunMtx = false;
-    if (player == GET_PLAYER(play)) {
-        sDrawnPos = player->actor.world.pos;
-    }
-    if ((joints == NULL) || (!sIsActive && ((sLook.arms <= 0.0f) || Vehicle_IsDriving() || Feral_IsActive() ||
-                                            (sLook.form != player->transformation)))) {
-        sLook.arms = sLook.body = 0.0f;
-        sLook.hasRoot = false;
-        return;
-    }
     for (i = 0; i < PLAYER_JOINTS; i++) {
-        sSavedJoints[i] = joints[i];
+        sSavedJoints[i] = player->skelAnime.jointTable[i];
     }
     sSavedHeadRot = player->headLimbRot;
     sSavedUpperRot = player->upperLimbRot;
@@ -2476,6 +2494,91 @@ void Guns_BeforePlayerDraw(PlayState* play, Player* player) {
     sHasBackMtx = false;
     sIsPosed = true;
     sForm = player->transformation;
+}
+
+static void PlaceSceneGun(const Vec3f* from) {
+    Vec3f y = Cross(&sScene.z, &sScene.x);
+
+    bzero(&sGunMtx, sizeof(sGunMtx));
+    sGunMtx.xx = sScene.x.x;
+    sGunMtx.yx = sScene.x.y;
+    sGunMtx.zx = sScene.x.z;
+    sGunMtx.xy = y.x;
+    sGunMtx.yy = y.y;
+    sGunMtx.zy = y.z;
+    sGunMtx.xz = sScene.z.x;
+    sGunMtx.yz = sScene.z.y;
+    sGunMtx.zz = sScene.z.z;
+    sGunMtx.xw = from->x + sScene.pos.x;
+    sGunMtx.yw = from->y + sScene.pos.y;
+    sGunMtx.zw = from->z + sScene.pos.z;
+    sGunMtx.ww = 1.0f;
+    bzero(&sPlace, sizeof(sPlace));
+    sPlace.scale = sScene.scale;
+    sPlace.stretch = 1.0f;
+    sPlace.hasMag = true;
+    sHasGunMtx = true;
+}
+
+// The arms are posed already, by whoever plays this.
+static void PrepareScene(PlayState* play, Player* player) {
+    static Vec3s sZero;
+    s32 form = 2 * player->transformation;
+
+    SaveLook(player);
+    player->headLimbRot = player->upperLimbRot = sZero;
+    player->upperLimbYawSecondary = 0;
+    player->leftHandType = sScene.isLeftClosed ? PLAYER_MODELTYPE_LH_CLOSED : PLAYER_MODELTYPE_LH_OPEN;
+    player->rightHandType = sScene.isRightClosed ? PLAYER_MODELTYPE_RH_CLOSED : PLAYER_MODELTYPE_RH_OPEN;
+    player->leftHandDLists = sScene.isLeftClosed ? &gPlayerLeftHandClosedDLs[form] : &gPlayerLeftHandOpenDLs[form];
+    player->rightHandDLists = sScene.isRightClosed ? &gPlayerRightHandClosedDLs[form] : &gPlayerRightHandOpenDLs[form];
+    if (sGun == GUN_FLAMER) {
+        HideSheath(player);
+    }
+    if ((sScene.mix < 1.0f) && ((play->gameplayFrames - sGunFrame) < 3)) {
+        MtxF last = sGunMtx;
+        f32* from = (f32*)&last;
+        f32* to = (f32*)&sGunMtx;
+        s32 i;
+
+        PlaceSceneGun(&player->actor.world.pos);
+        for (i = 0; i < 16; i++) {
+            to[i] = from[i] + ((to[i] - from[i]) * sScene.mix);
+        }
+    } else {
+        PlaceSceneGun(&player->actor.world.pos);
+    }
+    sLook.arms = sLook.body = 0.0f;
+    sLook.hasRoot = false;
+}
+
+void Guns_BeforePlayerDraw(PlayState* play, Player* player) {
+    static const Frame sWorld = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+    Vec3s* joints = player->skelAnime.jointTable;
+    const FormShape* shape = &sShapes[player->transformation];
+    GunPose pose;
+    f32 turn;
+    f32 yaw;
+    f32 keep;
+    Frame root;
+    Frame upper;
+
+    sIsPosed = false;
+    sHasGunMtx = false;
+    if (player == GET_PLAYER(play)) {
+        sDrawnPos = player->actor.world.pos;
+    }
+    if (sIsPlaying && (joints != NULL)) {
+        PrepareScene(play, player);
+        return;
+    }
+    if ((joints == NULL) || (!sIsActive && ((sLook.arms <= 0.0f) || Vehicle_IsDriving() || Feral_IsActive() ||
+                                            (sLook.form != player->transformation)))) {
+        sLook.arms = sLook.body = 0.0f;
+        sLook.hasRoot = false;
+        return;
+    }
+    SaveLook(player);
 
     if (sIsActive) {
         player->leftHandType = PLAYER_MODELTYPE_LH_CLOSED;
@@ -2563,11 +2666,11 @@ void Guns_AfterLimb(s32 limbIndex) {
     f32 scale = sPlace.scale;
     f32 length;
 
-    if (sIsPosed && sIsActive && (limbIndex == PLAYER_LIMB_TORSO)) {
+    if (sIsPosed && (sIsActive || sIsPlaying) && (limbIndex == PLAYER_LIMB_TORSO)) {
         Matrix_Get(&sBackMtx);
         sHasBackMtx = true;
     }
-    if (!sIsPosed || !sIsActive || (limbIndex != PLAYER_LIMB_RIGHT_HAND)) {
+    if (!sIsPosed || !sIsActive || sIsPlaying || (limbIndex != PLAYER_LIMB_RIGHT_HAND)) {
         return;
     }
     Matrix_Get(&hand);
@@ -2905,6 +3008,9 @@ static void DrawDoorFlash(PlayState* play, DoorFlash* flash, f32 size) {
     DrawLine(play, &flash->pos, &end, size * 8.0f, 0.5f, 0xFFFFFFFF, 0xFFB030A0);
 }
 
+static Vec3f sBlinks[GUN_EXEC_SLOTS];
+static s32 sBlinkCount;
+
 static s32 IsAnythingFlying(void) {
     s32 i;
 
@@ -2934,7 +3040,7 @@ static s32 IsAnythingFlying(void) {
             return true;
         }
     }
-    return (sFlash > 0) && sHasGunMtx && sIsActive;
+    return (sBlinkCount > 0) || ((sFlash > 0) && sHasGunMtx && (sIsActive || sIsPlaying));
 }
 
 static void DrawBullets(PlayState* play) {
@@ -2997,13 +3103,27 @@ static void DrawBullets(PlayState* play) {
             DrawLine(play, &tail, &spark->pos, 0.3f, 1.8f, 0xFF8010A0, 0xFFF0A0FF);
         }
     }
-    if ((sFlash > 0) && sHasGunMtx && sIsActive) {
+    // The light on a grenade that is stuck in someone
+    for (i = 0; i < sBlinkCount; i++) {
+        // As high as it is wide
+        Vec3f low = sBlinks[i];
+        Vec3f high = sBlinks[i];
+
+        low.y -= 3.5f;
+        high.y += 3.5f;
+        DrawLine(play, &low, &high, 7.0f, 7.0f, 0xFF201060, 0xFF201060);
+        low.y += 2.0f;
+        high.y -= 2.0f;
+        DrawLine(play, &low, &high, 3.0f, 3.0f, 0xFFB090FF, 0xFFB090FF);
+    }
+    sBlinkCount = 0;
+    if ((sFlash > 0) && sHasGunMtx && (sIsActive || sIsPlaying)) {
         DrawFlash(play);
     }
     for (gLinkPeer = 0; gLinkPeer < LINK_PEERS; gLinkPeer++) {
         if (sTheirHands.sFlash > 0) {
             Guns_SwapFriend();
-            if (sHasGunMtx && sIsActive) {
+            if (sHasGunMtx && (sIsActive || sIsPlaying)) {
                 DrawFlash(play);
             }
             Guns_SwapFriend();
@@ -3248,6 +3368,7 @@ void Guns_Draw(PlayState* play) {
         return;
     }
     DrawCasings(play);
+    GunExec_Draw(play);
     DrawBullets(play);
     Flames_Draw(play);
     if (play->pauseCtx.state == PAUSE_STATE_OFF) {
@@ -3259,7 +3380,185 @@ void Guns_Draw(PlayState* play) {
     }
 }
 
+// ---- Executions ----
+
+void Guns_SetScene(const GunScene* scene) {
+    if (scene == NULL) {
+        if (sIsPlaying) {
+            sIsPlaying = false;
+            sIsActive = sIsOut; // Otherwise it would be gone for a moment.
+        }
+        return;
+    }
+    sIsPlaying = true;
+    sScene = *scene;
+    sGun = scene->gun;
+    sPump = scene->pump;
+    sReload = 0;
+    Math_StepToF(&sDrum, 0.0f, 0.25f);
+}
+
+static Vec3f GetSceneMuzzle(void) {
+    Vec3f local = { 0.0f, 0.0f, 0.0f };
+    Vec3f muzzle;
+
+    local.y = GunPose_GetMuzzle(sGun, true) * sPlace.scale;
+    local.z = GunPose_GetMuzzle(sGun, false) * sPlace.scale;
+    Matrix_Push();
+    Matrix_Put(&sGunMtx);
+    Matrix_MultVec3f(&local, &muzzle);
+    Matrix_Pop();
+    return muzzle;
+}
+
+// The gun itself, whoever holds it
+static void ShowShot(PlayState* play, const Vec3f* from, f32 near) {
+    const GunSpec* spec = &sSpecs[sGun];
+    Vec3f muzzle;
+
+    PlaceSceneGun(from);
+    muzzle = GetSceneMuzzle();
+    sFlash = 2;
+    PlaySound(spec->sound, spec->volume * near);
+    if (sGun == GUN_AK) {
+        EjectCasing(play, false);
+    } else if ((sGun == GUN_REVOLVER) || (sGun == GUN_LAUNCHER)) {
+        static Color_RGBA8 sPrim = { 190, 190, 190, 130 };
+        static Color_RGBA8 sEnv = { 120, 120, 120, 130 };
+        Vec3f accel = { 0.0f, 0.15f, 0.0f };
+        s32 i;
+
+        sDrum += 1.0f;
+        for (i = 0; i < 3; i++) {
+            Vec3f at = Along(&muzzle, &sScene.z, 4.0f + (i * 5.0f));
+            Vec3f away = Along(&accel, &sScene.z, 3.0f - i);
+
+            func_800B0EB0(play, &at, &away, &accel, &sPrim, &sEnv, 50 + (i * 12), 14, 14);
+        }
+    }
+    if (sLight == NULL) {
+        sLight = LightContext_InsertLight(play, &play->lightCtx, &sLightInfo);
+    }
+    Lights_PointNoGlowSetInfo(&sLightInfo, muzzle.x, muzzle.y + 8.0f, muzzle.z, 255, 200, 110, 220 * spec->flash);
+    sLightTimer = 2;
+}
+
+void Guns_PlayShot(PlayState* play, Player* player) {
+    const GunSpec* spec = &sSpecs[sGun];
+
+    ShowShot(play, &player->actor.world.pos, 1.0f);
+    sAmmo[sGun] = MAX(sAmmo[sGun] - 1, 0);
+    sHasFired = true;
+    ModCamera_Shake(play, (s32)(spec->shake * 0.35f), (s32)(spec->shake * 0.25f), 100, (sGun == GUN_AK) ? 3 : 7);
+    Rumble_Request(0.0f, spec->rumble, 5, 40);
+}
+
+Vec3f Guns_GetMuzzle(PlayState* play) {
+    PlaceSceneGun(&GET_PLAYER(play)->actor.world.pos);
+    return GetSceneMuzzle();
+}
+
+void Guns_PlayPump(PlayState* play) {
+    PlaySound(GUN_SOUND_PUMP, 1.9f);
+    EjectCasing(play, true);
+}
+
+void Guns_PlayFlame(PlayState* play, s32 frame) {
+    static const Vec3f sStill = { 0.0f, 0.0f, 0.0f };
+    Vec3f muzzle;
+    Vec3f dir = sScene.z;
+
+    PlaceSceneGun(&GET_PLAYER(play)->actor.world.pos);
+    muzzle = GetSceneMuzzle();
+    dir.y -= 0.22f; // At the belly
+    Normalize(&dir);
+    Flames_Shoot(&muzzle, &dir, &sStill);
+    if (Link_CanSend()) {
+        SendRay(LINK_FIRE, &muzzle, &dir);
+    }
+    if (frame == 0) {
+        PlaySound(GUN_SOUND_WHOOMP, 1.9f);
+        PlaySound(GUN_SOUND_FLAME, 1.75f);
+    }
+    if (frame & 1) {
+        sAmmo[GUN_FLAMER] = MAX(sAmmo[GUN_FLAMER] - 1, 0);
+    }
+    sIsSceneBurning = true;
+    sFlameFade = 8;
+    sHasFired = true;
+}
+
+void Guns_PuffSmoke(PlayState* play, f32 blow) {
+    static Color_RGBA8 sPrim = { 200, 200, 200, 110 };
+    static Color_RGBA8 sEnv = { 130, 130, 130, 110 };
+    Player* player = GET_PLAYER(play);
+    Vec3f accel = { 0.0f, 0.03f, 0.0f };
+    Vec3f away;
+    Vec3f muzzle;
+
+    PlaceSceneGun(&player->actor.world.pos);
+    muzzle = GetSceneMuzzle();
+    away.x = (Math_SinS(player->actor.shape.rot.y) * blow) + Rand_CenteredFloat(0.3f);
+    away.y = (blow > 0.0f) ? 0.2f : 0.9f;
+    away.z = (Math_CosS(player->actor.shape.rot.y) * blow) + Rand_CenteredFloat(0.3f);
+    func_800B0EB0(play, &muzzle, &away, &accel, &sPrim, &sEnv, 16, 9, 12);
+}
+
+void Guns_HitFloor(PlayState* play, Vec3f* pos) {
+    static Vec3f sZero;
+    Vec3f up = { 0.0f, 1.0f, 0.0f };
+    Vec3f rise = { 0.0f, 0.6f, 0.0f };
+    Vec3f at = *pos;
+
+    at.y += 1.0f;
+    AddSparks(&at, &up, 6, 7.0f);
+    func_800B1210(play, &at, &rise, &sZero, 80, 14);
+}
+
+void Guns_Explode(PlayState* play, Player* player, Vec3f* pos) {
+    Explode(play, player, pos);
+}
+
+// With its nose inside, so this is the back of it.
+void Guns_DrawStuckGrenade(PlayState* play, const Vec3f* pos, const Vec3f* dir, s32 isLit) {
+    Vec3f at = *pos;
+
+    Matrix_Push();
+    Vehicle_SetupModels(play, &at);
+    Matrix_Translate(at.x, at.y, at.z, MTXMODE_NEW);
+    Matrix_RotateYS(Math_Atan2S_XY(-dir->z, -dir->x), MTXMODE_APPLY);
+    Matrix_RotateXS(Math_Atan2S_XY(sqrtf(SQ(dir->x) + SQ(dir->z)), dir->y), MTXMODE_APPLY);
+    Matrix_Scale(3.4f, 3.4f, 3.0f, MTXMODE_APPLY);
+    Vehicle_DrawModel(play->state.gfxCtx, grenade_big_dl);
+    OPEN_DISPS(play->state.gfxCtx);
+    gSPSetGeometryMode(POLY_OPA_DISP++, G_CULL_BACK);
+    CLOSE_DISPS(play->state.gfxCtx);
+    Matrix_Pop();
+    if (isLit && (sBlinkCount < GUN_EXEC_SLOTS)) {
+        sBlinks[sBlinkCount++] = Along(&at, dir, 5.5f);
+    }
+}
+
 // ---- Playing together ----
+
+void Guns_SeeScene(PlayState* play, s32 peer, const GunScene* scene, const Vec3f* pos, s32 isShot) {
+    s32 lastPeer = gLinkPeer;
+    f32 near;
+
+    gLinkPeer = peer;
+    Guns_SwapFriend();
+    if (scene == NULL) {
+        sIsPlaying = false;
+    } else {
+        Guns_SetScene(scene);
+        if (isShot) {
+            near = CLAMP(1.1f - (Math_Vec3f_DistXYZ((Vec3f*)pos, &GET_PLAYER(play)->actor.world.pos) / 1700.0f), 0.12f, 1.0f);
+            ShowShot(play, pos, near);
+        }
+    }
+    Guns_SwapFriend();
+    gLinkPeer = lastPeer;
+}
 
 #define SWAP_HANDS(name)                             \
     {                                          \
@@ -3292,6 +3591,8 @@ void Guns_SwapFriend(void) {
     SWAP_HANDS(sHasGunMtx);
     SWAP_HANDS(sGunFrame);
     SWAP_HANDS(sLook);
+    SWAP_HANDS(sIsPlaying);
+    SWAP_HANDS(sScene);
     for (i = 0; i < RECOIL_MAX; i++) {
         SWAP_HANDS(sRecoil[i]);
     }

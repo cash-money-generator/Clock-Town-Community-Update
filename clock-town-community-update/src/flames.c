@@ -1,3 +1,4 @@
+#include "gun_executions.h"
 #include "base.h"
 #include "link.h"
 #include "guns.h"
@@ -373,7 +374,7 @@ static void BurnPlayer(PlayState* play, Player* player) {
     s32 i;
 
     if ((gSaveContext.save.saveInfo.playerData.health <= 0) || Vest_IsActive() || Vehicle_IsDriving() || Feral_IsActive() ||
-        Grab_IsActive() || Izuna_IsActive() || Burrow_IsActive() || !IsSafeToAttack(play, player)) {
+        Grab_IsActive() || Izuna_IsActive() || GunExec_IsActive() || Burrow_IsActive() || !IsSafeToAttack(play, player)) {
         sPlayerBurn = 0;
         return;
     }

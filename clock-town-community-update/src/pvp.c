@@ -1,3 +1,4 @@
+#include "gun_executions.h"
 #include "link.h"
 #include "guns.h"
 #include "flames.h"
@@ -254,7 +255,7 @@ void Pvp_OnHit(PlayState* play, Player* player, u32* words) {
         return; // The game protects him.
     }
     // Something else moves him right now, so there is no falling over.
-    if (Vehicle_IsDriving() || Feral_IsActive() || Grab_IsActive() || Izuna_IsActive() || Burrow_IsActive() ||
+    if (Vehicle_IsDriving() || Feral_IsActive() || Grab_IsActive() || Izuna_IsActive() || GunExec_IsActive() || Burrow_IsActive() ||
         ((kind == HIT_BULLET) && (push == 0) && (damage < health))) {
         Health_ChangeBy(play, -damage);
         Player_PlaySfx(player, NA_SE_PL_DAMAGE);

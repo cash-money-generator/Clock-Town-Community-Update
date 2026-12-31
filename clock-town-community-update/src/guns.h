@@ -50,4 +50,28 @@ s32 Sprout_Shoot(PlayState* play, GunHit* hit);
 void Guns_ReadAim(f32* yawOut, f32* pitchOut);
 void Guns_FireDoorGun(PlayState* play, Player* player, Vec3f* eye, Vec3f* dir, Vec3f* muzzle);
 
+// During an execution, see gun_executions.c. It decides where the gun is.
+typedef struct {
+    u8 gun;
+    u8 isLeftClosed;
+    u8 isRightClosed;
+    Vec3f pos; // From the player's position
+    Vec3f x;   // Of the gun, in the world
+    Vec3f z;
+    f32 scale;
+    f32 pump;
+    f32 mix; // Below 1 it is still on its way from where it was.
+} GunScene;
+
+void Guns_SetScene(const GunScene* scene); // Every update, and NULL once it's over
+void Guns_SeeScene(PlayState* play, s32 peer, const GunScene* scene, const Vec3f* pos, s32 isShot); // Of someone else
+void Guns_PlayShot(PlayState* play, Player* player); // Everything but the bullet
+void Guns_PlayPump(PlayState* play);
+Vec3f Guns_GetMuzzle(PlayState* play);
+void Guns_PlayFlame(PlayState* play, s32 frame);
+void Guns_PuffSmoke(PlayState* play, f32 blow);
+void Guns_HitFloor(PlayState* play, Vec3f* pos);
+void Guns_Explode(PlayState* play, Player* player, Vec3f* pos);
+void Guns_DrawStuckGrenade(PlayState* play, const Vec3f* pos, const Vec3f* dir, s32 isLit);
+
 #endif

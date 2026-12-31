@@ -1,3 +1,4 @@
+#include "gun_executions.h"
 #include "flesh.h"
 #include "link.h"
 #include "base.h"
@@ -473,6 +474,7 @@ RECOMP_HOOK_RETURN("Actor_UpdateAll") void AttackNpcs_PostUpdateAll(void) {
     Army_ScarePeople(play, GET_PLAYER(play));
     Sprout_Update(play); // Late as well, for the same reason
     Corpse_Update(play);
+    GunExec_PostUpdate(play);
     Guns_PostUpdate(play); // Late, because bullets need to know where everyone is
     Destruction_Update(play); // After everything that can explode
     Tracks_Update(play);
