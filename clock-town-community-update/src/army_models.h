@@ -7,6 +7,7 @@ extern Gfx barrel_tank_dl[];
 extern Gfx body_army_dl[];
 extern Gfx body_police_dl[];
 extern Gfx cabin_heli_dl[];
+extern Gfx doorgun_heli_dl[];
 extern Gfx glass_heli_dl[];
 extern Gfx glow_rocket_dl[];
 extern Gfx gunner_heli_dl[];

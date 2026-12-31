@@ -10,7 +10,7 @@ my $add = sub { my ($s, $tag, $from, $to) = @_; my %m;
     for my $k (keys %m) { my @m = @{$s->{M}{$k}}; if ($m[2]) { my $x = "$tag$m[2]"; $X{$x} = $s->{X}{$m[2]}; $m[2] = $x } $M{$m{$k}} = \@m } };
 $X{env} = $army->{X}{env};
 $add->($police, 'p_', 'body_heli', 'body_police'); $add->($police, 'p_', $_, $_) for 'light_red', 'light_blue';
-$add->($army, '', 'body_heli', 'body_army'); $add->($army, '', $_, $_) for qw(windshield_heli glass_heli cabin_heli gunner_heli rotor_heli tailrotor_heli hull_tank tracks_tank wheels_tank turret_tank barrel_tank);
+$add->($army, '', 'body_heli', 'body_army'); $add->($army, '', $_, $_) for qw(windshield_heli glass_heli cabin_heli doorgun_heli gunner_heli rotor_heli tailrotor_heli hull_tank tracks_tank wheels_tank turret_tank barrel_tank);
 # A rocket: from the tail to the tip, with the flame behind it
 our $part = 'rocket'; my $no = {}; lathe(sub { $_[0] < 1 ? 'gun' : $_[0] < 4 ? 'olive2' : 'red' }, 10, 40, $no, [0,0,-130], [0,0,1], [0,18],[14,26],[16,24],[180,24],[184,27],[190,27],[230,17],[262,2]);
 for my $k (0..3) { my $a = $k*3.14159265/2 + .785; my ($x, $y) = (cos $a, sin $a); T([24*$x,24*$y,-60],[56*$x,56*$y,-120],[24*$x,24*$y,-120],'gun'); done(20, undef) }

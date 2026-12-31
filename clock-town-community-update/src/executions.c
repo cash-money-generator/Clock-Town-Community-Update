@@ -32,7 +32,9 @@ extern PlayerAnimationHeader gPlayerAnim_link_fighter_pierce_kiru_finsh_end;
 // The player's own update function is paused while this plays, just like the NPC's.
 
 #define MAX_STEPS 4
-#define APPROACH_FRAMES 4
+#define APPROACH_FRAMES 2
+#define BLOW_SPEED 2.4f // Of the ones that are posed here
+#define CAN_LEAVE 3 // Frames after the kill until he can go on with something else
 #define STRIKE_DISTANCE 130.0f
 // Of the one through the mouth
 #define TWIST_FRAME 13
@@ -93,86 +95,86 @@ static ExecutionMove sMoves[MOVE_COUNT] = {
     // In through the mouth and out of the back of the head. Then he puts his foot on their chest and kicks them off the blade.
     { 33.0f,
       {
-          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh }, 1.0f, 34,
+          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh }, 1.00f, 34,
             EVENT_MOUTH, 3, 5, 0.0f },
-          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh_end, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh_end }, 0.7f,
+          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh_end, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh_end }, 0.70f,
             20, EVENT_NONE, 0, 0, 0.0f },
       } },
     // Straight through the chest, a long pause, then the blade comes out.
     { 36.0f,
       {
-          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh }, 1.0f, 20,
-            EVENT_STAB, 3, 5, 0.0f },
-          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh_end, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh_end }, 0.8f,
-            22, EVENT_PULL_OUT, 2, 3, 0.0f },
+          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh }, 2.20f, 6,
+            EVENT_STAB, 1, 1, 0.0f },
+          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh_end, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh_end }, 2.00f,
+            6, EVENT_PULL_OUT, 1, 0, 0.0f },
       } },
     // Leaps up and brings the blade down.
     { 40.0f,
       {
-          { { &gPlayerAnim_link_fighter_jump_rollkiru, &gPlayerAnim_link_fighter_Lpower_jump_kiru }, 1.0f, 9, EVENT_NONE,
+          { { &gPlayerAnim_link_fighter_jump_rollkiru, &gPlayerAnim_link_fighter_Lpower_jump_kiru }, 2.40f, 4, EVENT_NONE,
             0, 0, 34.0f },
-          { { &gPlayerAnim_link_fighter_jump_kiru_finsh, &gPlayerAnim_link_fighter_Lpower_jump_kiru_hit }, 1.0f, 12,
-            EVENT_SPLIT, 1, 6, 0.0f },
-          { { &gPlayerAnim_link_fighter_jump_kiru_finsh_end, &gPlayerAnim_link_fighter_Lpower_jump_kiru_end }, 0.7f, 18,
+          { { &gPlayerAnim_link_fighter_jump_kiru_finsh, &gPlayerAnim_link_fighter_Lpower_jump_kiru_hit }, 1.60f, 3,
+            EVENT_SPLIT, 1, 1, 0.0f },
+          { { &gPlayerAnim_link_fighter_jump_kiru_finsh_end, &gPlayerAnim_link_fighter_Lpower_jump_kiru_end }, 2.30f, 5,
             EVENT_NONE, 0, 0, 0.0f },
       } },
     // One clean cut. The body stays on its knees for a moment.
     { 38.0f,
       {
-          { { &gPlayerAnim_link_fighter_Rside_kiru_finsh, &gPlayerAnim_link_fighter_LRside_kiru_finsh }, 0.8f, 10,
-            EVENT_SLASH_HEAD, 3, 6, 0.0f },
-          { { &gPlayerAnim_link_fighter_Rside_kiru_finsh_end, &gPlayerAnim_link_fighter_LRside_kiru_finsh_end }, 0.6f, 32,
-            EVENT_FALL_FORWARD, 14, 0, 0.0f },
+          { { &gPlayerAnim_link_fighter_Rside_kiru_finsh, &gPlayerAnim_link_fighter_LRside_kiru_finsh }, 2.00f, 4,
+            EVENT_SLASH_HEAD, 1, 1, 0.0f },
+          { { &gPlayerAnim_link_fighter_Rside_kiru_finsh_end, &gPlayerAnim_link_fighter_LRside_kiru_finsh_end }, 2.00f, 8,
+            EVENT_FALL_FORWARD, 3, 0, 0.0f },
       } },
     // Three cuts, each worse than the last.
     { 38.0f,
       {
-          { { &gPlayerAnim_link_fighter_normal_kiru, &gPlayerAnim_link_fighter_Lnormal_kiru }, 1.0f, 7, EVENT_SLASH, 2, 2,
+          { { &gPlayerAnim_link_fighter_normal_kiru, &gPlayerAnim_link_fighter_Lnormal_kiru }, 2.60f, 2, EVENT_SLASH, 1, 0,
             0.0f },
-          { { &gPlayerAnim_link_fighter_Rside_kiru, &gPlayerAnim_link_fighter_LRside_kiru }, 1.0f, 7, EVENT_SLASH_ARM, 2,
-            3, 0.0f },
-          { { &gPlayerAnim_link_fighter_Lside_kiru_finsh, &gPlayerAnim_link_fighter_LLside_kiru_finsh }, 1.0f, 10,
-            EVENT_SLASH_HEAD, 3, 6, 0.0f },
-          { { &gPlayerAnim_link_fighter_Lside_kiru_finsh_end, &gPlayerAnim_link_fighter_LLside_kiru_finsh_end }, 0.6f, 26,
-            EVENT_FALL_FORWARD, 9, 0, 0.0f },
+          { { &gPlayerAnim_link_fighter_Rside_kiru, &gPlayerAnim_link_fighter_LRside_kiru }, 2.60f, 2, EVENT_SLASH_ARM, 1,
+            0, 0.0f },
+          { { &gPlayerAnim_link_fighter_Lside_kiru_finsh, &gPlayerAnim_link_fighter_LLside_kiru_finsh }, 2.40f, 4,
+            EVENT_SLASH_HEAD, 1, 1, 0.0f },
+          { { &gPlayerAnim_link_fighter_Lside_kiru_finsh_end, &gPlayerAnim_link_fighter_LLside_kiru_finsh_end }, 2.00f, 7,
+            EVENT_FALL_FORWARD, 2, 0, 0.0f },
       } },
     // From behind: lifted up on the blade, then dropped.
     { 32.0f,
       {
-          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh }, 1.0f, 28,
-            EVENT_STAB, 3, 6, 0.0f },
-          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh_end, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh_end }, 0.8f,
-            22, EVENT_PULL_OUT, 2, 3, 0.0f },
+          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh }, 2.20f, 8,
+            EVENT_STAB, 1, 1, 0.0f },
+          { { &gPlayerAnim_link_fighter_pierce_kiru_finsh_end, &gPlayerAnim_link_fighter_Lpierce_kiru_finsh_end }, 2.00f,
+            6, EVENT_PULL_OUT, 1, 0, 0.0f },
       } },
     // Leaps up and flattens them.
     { 38.0f,
       {
-          { { &gPlayerAnim_link_fighter_Lpower_jump_kiru, &gPlayerAnim_link_fighter_Lpower_jump_kiru }, 1.0f, 9,
+          { { &gPlayerAnim_link_fighter_Lpower_jump_kiru, &gPlayerAnim_link_fighter_Lpower_jump_kiru }, 2.40f, 4,
             EVENT_NONE, 0, 0, 34.0f },
-          { { &gPlayerAnim_link_fighter_Lpower_jump_kiru_hit, &gPlayerAnim_link_fighter_Lpower_jump_kiru_hit }, 1.0f, 12,
-            EVENT_SMASH, 1, 6, 0.0f },
-          { { &gPlayerAnim_link_fighter_Lpower_jump_kiru_end, &gPlayerAnim_link_fighter_Lpower_jump_kiru_end }, 0.7f, 18,
+          { { &gPlayerAnim_link_fighter_Lpower_jump_kiru_hit, &gPlayerAnim_link_fighter_Lpower_jump_kiru_hit }, 1.60f, 3,
+            EVENT_SMASH, 1, 1, 0.0f },
+          { { &gPlayerAnim_link_fighter_Lpower_jump_kiru_end, &gPlayerAnim_link_fighter_Lpower_jump_kiru_end }, 2.30f, 5,
             EVENT_NONE, 0, 0, 0.0f },
       } },
     // Left, right, and out of the park.
     { 36.0f,
       {
-          { { &gPlayerAnim_link_fighter_Lnormal_kiru, &gPlayerAnim_link_fighter_Lnormal_kiru }, 0.9f, 8, EVENT_BASH, 3, 2,
+          { { &gPlayerAnim_link_fighter_Lnormal_kiru, &gPlayerAnim_link_fighter_Lnormal_kiru }, 2.60f, 2, EVENT_BASH, 1, 0,
             0.0f },
-          { { &gPlayerAnim_link_fighter_LRside_kiru, &gPlayerAnim_link_fighter_LRside_kiru }, 0.9f, 8, EVENT_BASH, 3, 3,
+          { { &gPlayerAnim_link_fighter_LRside_kiru, &gPlayerAnim_link_fighter_LRside_kiru }, 2.60f, 2, EVENT_BASH, 1, 0,
             0.0f },
-          { { &gPlayerAnim_link_fighter_LLside_kiru_finsh, &gPlayerAnim_link_fighter_LLside_kiru_finsh }, 0.9f, 12,
-            EVENT_HOME_RUN, 5, 7, 0.0f },
-          { { &gPlayerAnim_link_fighter_LLside_kiru_finsh_end, &gPlayerAnim_link_fighter_LLside_kiru_finsh_end }, 0.6f,
-            26, EVENT_NONE, 0, 0, 0.0f },
+          { { &gPlayerAnim_link_fighter_LLside_kiru_finsh, &gPlayerAnim_link_fighter_LLside_kiru_finsh }, 2.30f, 4,
+            EVENT_HOME_RUN, 1, 1, 0.0f },
+          { { &gPlayerAnim_link_fighter_LLside_kiru_finsh_end, &gPlayerAnim_link_fighter_LLside_kiru_finsh_end }, 2.00f,
+            6, EVENT_NONE, 0, 0, 0.0f },
       } },
     // One big swing.
     { 36.0f,
       {
-          { { &gPlayerAnim_link_fighter_LLside_kiru_finsh, &gPlayerAnim_link_fighter_LLside_kiru_finsh }, 0.6f, 16,
-            EVENT_HOME_RUN, 7, 8, 0.0f },
-          { { &gPlayerAnim_link_fighter_LLside_kiru_finsh_end, &gPlayerAnim_link_fighter_LLside_kiru_finsh_end }, 0.6f,
-            28, EVENT_NONE, 0, 0, 0.0f },
+          { { &gPlayerAnim_link_fighter_LLside_kiru_finsh, &gPlayerAnim_link_fighter_LLside_kiru_finsh }, 1.80f, 6,
+            EVENT_HOME_RUN, 2, 1, 0.0f },
+          { { &gPlayerAnim_link_fighter_LLside_kiru_finsh_end, &gPlayerAnim_link_fighter_LLside_kiru_finsh_end }, 2.00f,
+            7, EVENT_NONE, 0, 0, 0.0f },
       } },
 };
 
@@ -226,7 +228,7 @@ s32 Execution_IsEnabled(void) {
 }
 
 s32 Execution_IsActive(void) {
-    return (sExec.victim != NULL) || Grab_IsActive() || Burrow_IsActive() || Sprout_IsFeeding();
+    return (sExec.victim != NULL) || Grab_IsActive() || Izuna_IsActive() || Burrow_IsActive() || Sprout_IsFeeding();
 }
 
 void Execution_Reset(void) {
@@ -260,7 +262,7 @@ static void StartStep(PlayState* play, Player* player, s32 step) {
     ExecutionStep* info = &sExec.move->steps[step];
     PlayerAnimationHeader* anim = info->anims[sExec.twoHanded];
     // Flows out of the last move while the new one already goes on, but is done before the blade hits something.
-    f32 blend = (info->event == EVENT_NONE) ? 5.0f : CLAMP(info->eventFrame * 1.5f, 2.0f, 5.0f);
+    f32 blend = (info->event == EVENT_NONE) ? 5.0f : CLAMP(info->eventFrame * 1.5f, 1.0f, 5.0f);
 
     sExec.step = step;
     sExec.stepFrame = 0;
@@ -509,7 +511,7 @@ static void UpdateCamera(PlayState* play, Player* player) {
     Vec3f eye;
 
     // Circles slowly from the side to behind the victim, moving in all the time.
-    yaw = sExec.yaw + (sExec.cameraSide * (0x4400 - (sExec.totalFrames * 0x60)));
+    yaw = sExec.yaw + (sExec.cameraSide * (0x4400 - (sExec.totalFrames * 0xA0)));
     dist = MAX(125.0f - (sExec.totalFrames * 0.7f), 85.0f);
     at.x = (player->actor.world.pos.x + victim->world.pos.x) * 0.5f;
     at.y = sExec.standPos.y + CLAMP(height * 0.5f, 22.0f, 45.0f) + (sExec.leapHeight * 0.4f);
@@ -524,7 +526,7 @@ static void UpdateCamera(PlayState* play, Player* player) {
         sExec.at = camera->at;
         sExec.eye = camera->eye;
     }
-    rest = 0.22f + (0.23f * Ease(sExec.totalFrames / 14.0f));
+    rest = 0.35f + (0.2f * Ease(sExec.totalFrames / 8.0f));
     MoveTo(&sExec.at, &at, rest);
     MoveTo(&sExec.eye, &eye, rest);
     ModCamera_Set(play, &sExec.at, &sExec.eye, 50.0f);
@@ -556,9 +558,9 @@ static void UpdateBlow(PlayState* play, Player* player) {
 
     if (sExec.hitStop > 0) {
         sExec.hitStop--;
-        sExec.blowTime += 0.12f;
+        sExec.blowTime += 0.3f;
     } else {
-        sExec.blowTime += 1.0f;
+        sExec.blowTime += sExec.victimDead ? (BLOW_SPEED * 1.25f) : BLOW_SPEED;
     }
     dist = Deathblow_GetDistance(sExec.blow, player->transformation, sExec.blowTime);
     if (sExec.blowBlocked) {
@@ -603,7 +605,7 @@ static void UpdateBlow(PlayState* play, Player* player) {
         }
         if ((previous < times->stab) && (sExec.blowTime >= times->stab)) {
             DoEvent(play, player, (sExec.blow == DEATHBLOW_LUNGE) ? EVENT_MOUTH : EVENT_STAB);
-            sExec.hitStop = 2;
+            sExec.hitStop = 1;
         } else if ((previous < (times->stab + 4.5f)) && (sExec.blowTime >= (times->stab + 4.5f))) {
             // Up to the hilt
             Actor_PlaySfx(victim, NA_SE_EN_CUTBODY);
@@ -617,12 +619,19 @@ static void UpdateBlow(PlayState* play, Player* player) {
             DoEvent(play, player, (sExec.blow == DEATHBLOW_LUNGE) ? EVENT_KICK_OFF : EVENT_PULL_OUT);
             victim->speed = 10.0f;
             victim->velocity.y = (sExec.blow == DEATHBLOW_POUNCE) ? 3.0f : 6.0f;
-            sExec.hitStop = 2;
+            sExec.hitStop = 1;
         }
     }
     if (sExec.blowTime >= times->end) {
         Finish(play, player);
     }
+}
+
+static s32 WantsToLeave(PlayState* play) {
+    Input* input = CONTROLLER1(&play->state);
+
+    return (ABS(input->rel.stick_x) > 30) || (ABS(input->rel.stick_y) > 30) ||
+           CHECK_BTN_ANY(input->press.button, BTN_A | BTN_B | BTN_R | BTN_Z);
 }
 
 static void Execution_PlayerUpdate(Actor* thisx, PlayState* play) {
@@ -640,6 +649,14 @@ static void Execution_PlayerUpdate(Actor* thisx, PlayState* play) {
     }
 
     sExec.totalFrames++;
+    if (sExec.victimDead) {
+        sExec.victimDead++;
+        // Whoever wants to go on doesn't have to watch the end of it.
+        if ((sExec.victimDead > CAN_LEAVE) && (sExec.leapHeight <= 0.0f) && WantsToLeave(play)) {
+            Finish(play, player);
+            return;
+        }
+    }
     if (sExec.moveId == MOVE_MOUTH) {
         Math_ScaledStepToS(&thisx->shape.rot.y, sExec.yaw, 0x2800);
         thisx->world.rot.y = player->yaw = thisx->shape.rot.y;
@@ -722,8 +739,8 @@ static void Execution_PlayerUpdate(Actor* thisx, PlayState* play) {
         sExec.kick = 0;
     }
     // Puts his weight behind it for as long as he holds the pose
-    if (sExec.isHolding && ((step->frames - sExec.stepFrame) > 6)) {
-        sExec.strain += (1.0f - sExec.strain) * 0.12f;
+    if (sExec.isHolding && ((step->frames - sExec.stepFrame) > 4)) {
+        sExec.strain += (1.0f - sExec.strain) * 0.2f;
     } else {
         sExec.strain *= 0.6f; // Gone before the next move
     }

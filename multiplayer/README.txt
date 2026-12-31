@@ -7,6 +7,7 @@ MULTIPLAYER
 For 2 players, and up to 4. You see each other, and share townspeople, animals, enemies, items,
 masks, songs, the bank and the clock. Each of you has your own rupees, ammo, health and horse.
 In different areas each game goes on by itself, and the Song of Time resets everyone's game.
+When one of you beats a temple, its area changes for everyone, and loads again if you are in it.
 Everyone needs the same version of this mod and of the other mods.
 
 INSTALL (every player)
@@ -59,6 +60,7 @@ GOOD TO KNOW
 - Everyone is on the map and the small map, in their own color.
 - If you are ever stuck, hold L and Start for a second and choose Respawn (needs Clock Town Community
   Update).
+- Hold L and press B for a wheel with emotes (B with Keys and Mouse), such as waving and sitting.
 - T opens the chat. Enter sends, Esc stops.
 - Your name and color are also in this mod's settings. Whatever you changed last counts.
 

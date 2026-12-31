@@ -27,12 +27,12 @@ typedef enum { GRAB_NONE, GRAB_HALVES, GRAB_HEAD } GrabMode;
 
 // Frames, at 20 a second
 enum {
-    REACH_END = 8,
-    LIFT_END = 20,
-    RIP = 35,
-    FILL = 44,
-    THROW = 56,
-    THROW_END = 78,
+    REACH_END = 6,
+    LIFT_END = 13,
+    RIP = 23,
+    FILL = 29,
+    THROW = 37,
+    THROW_END = 45,
 };
 
 // How he does it with a Bomber: caught with the swing of the bottle, held up in one hand, and then the other hand takes
@@ -57,9 +57,9 @@ typedef struct {
 
 static const HeadPlan sPlans[] = {
     // Up in the air, down to his face, rip
-    { 6, 14, 26, 33, 43, 53, 59, 62, 76, 0, 1.4f, true, { -13.0f, 74.0f, 17.0f }, { -6.0f, 39.0f, 31.0f }, { 20.0f, 70.0f, 15.0f } },
+    { 5, 10, 17, 22, 29, 36, 40, 42, 52, 0, 1.7f, true, { -13.0f, 74.0f, 17.0f }, { -6.0f, 39.0f, 31.0f }, { 20.0f, 70.0f, 15.0f } },
     // Eye to eye, and all in one go over his shoulder
-    { 5, 11, 21, 24, 31, 31, 38, 43, 56, 0, 1.0f, false, { -8.0f, 48.0f, 34.0f }, { -6.0f, 44.0f, 31.0f }, { 14.0f, 68.0f, 14.0f } },
+    { 4, 8, 14, 16, 21, 21, 26, 30, 39, 0, 1.25f, false, { -8.0f, 48.0f, 34.0f }, { -6.0f, 44.0f, 31.0f }, { 14.0f, 68.0f, 14.0f } },
 };
 static s32 sVersion; // Which of the two it is this time
 
@@ -71,7 +71,6 @@ enum { HAND_RIGHT, HAND_LEFT };
 #define BOMBER_RIGHT_LEG 5
 #define BOMBER_LEFT_ARM 9
 #define BOMBER_RIGHT_ARM 12
-#define BOMBER_HEAD_JOINT 17
 
 static struct {
     GrabMode mode;
@@ -743,7 +742,7 @@ static void UpdateCamera(PlayState* play) {
         sGrab.at = camera->at;
         sGrab.eye = camera->eye;
     }
-    k = 0.2f + (0.2f * Ease(sGrab.frame / 14.0f));
+    k = 0.3f + (0.2f * Ease(sGrab.frame / 9.0f));
     sGrab.at = Between(&sGrab.at, &at, k);
     sGrab.eye = Between(&sGrab.eye, &eye, k);
     ModCamera_Set(play, &sGrab.at, &sGrab.eye, 52.0f);

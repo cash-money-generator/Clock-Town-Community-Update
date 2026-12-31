@@ -18,5 +18,6 @@ void World_FollowClock(PlayState* play, Player* player, u32* words);
 void World_WatchClock(void);
 void World_LeadClock(s32 peer, s32 leads); // Whether that one comes to us, or we go there
 void World_FollowPeer(s32 peer);
+s32 World_MakeAgain(PlayState* play, Player* player); // The area we are in. False if it has to wait.
 
 #endif

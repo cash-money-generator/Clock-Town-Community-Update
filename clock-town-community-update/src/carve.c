@@ -4,6 +4,7 @@
 #include "recompconfig.h"
 #include "rt64_extended_gbi.h"
 #include "carve.h"
+#include "ground_grid.h"
 
 // Real holes in the area itself. An explosion takes a jagged ball out of everything that is drawn, and out of everything
 // that can be bumped into. Where there was something solid, the inside of the ball becomes the broken wall. A wall that is
@@ -138,6 +139,7 @@ typedef struct {
     f32 radius;
     f32 floorY;
     u8 known; // See link.h
+    u8 wait;  // Before it's told
 } Blast;
 
 typedef struct {
@@ -2304,7 +2306,7 @@ static s32 BuildPatch(Patch* patch) {
     Gfx* gfx;
     Gfx* start;
     Gfx* load = NULL;
-    f32 reach = 1.0f;
+    f32 reach = 3.0f; // Every game made it by itself, so it can be a little different.
     f32 scale;
     s32 count = 0;
     s32 numVtx = 0;
@@ -2640,12 +2642,17 @@ static void MakeDynaRoom(PlayState* play) {
 }
 
 static void BuildChunk(Chunk* chunk) {
+    static s16 heads[512]; // To find a point again without comparing it with all others
+    static s16 nexts[CHUNK_VERTS];
     s32 numVerts = 0;
     s32 numPolys = 0;
     s32 i;
     s32 k;
     s32 n;
 
+    for (i = 0; i < ARRAY_COUNT(heads); i++) {
+        heads[i] = -1;
+    }
     for (i = chunk->first; i >= 0; i = sColPolys[i].next) {
         ColPoly* from = &sColPolys[i];
         CollisionPoly* poly = &chunk->polys[numPolys];
@@ -2672,13 +2679,18 @@ static void BuildChunk(Chunk* chunk) {
             continue; // Nothing is left of it after that
         }
         for (k = 0; k < 3; k++) {
-            for (n = 0; n < numVerts; n++) {
+            s16* head = &heads[(((u32)pos[k][0] * 73) ^ ((u32)pos[k][1] * 151) ^ ((u32)pos[k][2] * 283)) % ARRAY_COUNT(heads)];
+
+            for (n = *head; n >= 0; n = nexts[n]) {
                 if ((chunk->verts[n].x == pos[k][0]) && (chunk->verts[n].y == pos[k][1]) &&
                     (chunk->verts[n].z == pos[k][2])) {
                     break;
                 }
             }
-            if (n == numVerts) {
+            if (n < 0) {
+                n = numVerts;
+                nexts[n] = *head;
+                *head = n;
                 chunk->verts[n].x = pos[k][0];
                 chunk->verts[n].y = pos[k][1];
                 chunk->verts[n].z = pos[k][2];
@@ -2922,6 +2934,7 @@ static void UpdateCollision(PlayState* play) {
     for (i = 0; i < MAX_CHUNKS; i++) {
         if (sChunks[i].isUsed && sChunks[i].isDirty) {
             BuildChunk(&sChunks[i]);
+            GroundGrid_Set(sChunks[i].actor.bgId, &sChunks[i].header);
             isDirty = true;
         }
     }
@@ -3087,6 +3100,7 @@ static void ClearCollision(void) {
     for (i = 0; i < MAX_CHUNKS; i++) {
         sChunks[i].isUsed = false;
     }
+    GroundGrid_RemoveAll();
     sTakenCount = 0;
     for (i = 0; i < MAX_BLASTS; i++) {
         sBlasts[i].isSolid = false;
@@ -3192,10 +3206,14 @@ static void Prepare(void) {
     }
 }
 
+static s32 IsFull(void) {
+    return (sColPolysLeft < (BLAST_POLYS + 100)) || (CountVerts() > (DYNA_VERTS - GAME_VERTS - 500)) ||
+           (sTakenCount > (MAX_TAKEN - 150)) || (sTrisLeft < 1200) || (sPatchCount > (MAX_PATCHES - 80));
+}
+
 static s32 DoBlast(PlayState* play, Blast* blast) {
     // An invisible wall in a hole is worse than no hole.
-    if ((play->colCtx.colHeader == NULL) || (sColPolysLeft < (BLAST_POLYS + 100)) ||
-        (CountVerts() > (DYNA_VERTS - GAME_VERTS - 500)) || (sTakenCount > (MAX_TAKEN - 150))) {
+    if ((play->colCtx.colHeader == NULL) || IsFull()) {
         return false;
     }
     MakeDynaRoom(play);
@@ -3212,28 +3230,132 @@ static s32 DoBlast(PlayState* play, Blast* blast) {
     }
     blast->isDrawn = true;
     sIsBlank = false;
+    Destruction_ClearSoot(play, &blast->center, blast->radius);
     return true;
+}
+
+// Holes that were filled up again to make room for others. The other players have to do the same, or someone would stand
+// in a hole that isn't there for someone else.
+#define MAX_FILLED 40
+#define MATERIAL_FILLED 3
+
+static Blast sFilled[MAX_FILLED];
+static s32 sNextFilled;
+static s32 sMustRedo;
+
+static void Restore(PlayState* play);
+
+static void RemoveBlast(s32 index, s32 isTold) {
+    s32 i;
+
+    Destruction_DropSoot(sBlasts[index].scene, &sBlasts[index].center, sBlasts[index].radius);
+    if (isTold) {
+        Blast* filled = &sFilled[sNextFilled];
+
+        *filled = sBlasts[index];
+        filled->material = MATERIAL_FILLED;
+        filled->known = 0; // An explosion happens in every game, but this only here.
+        filled->radius = 1.0f; // In use
+        sNextFilled = (sNextFilled + 1) % MAX_FILLED;
+    }
+    sBlastCount--;
+    for (i = index; i < sBlastCount; i++) {
+        sBlasts[i] = sBlasts[i + 1];
+    }
+}
+
+static s32 IsNearAnyone(PlayState* play, Blast* blast) {
+    s32 i;
+
+    if (Math_Vec3f_DistXZ(&GET_PLAYER(play)->actor.world.pos, &blast->center) < (blast->radius + 180.0f)) {
+        return true;
+    }
+    for (i = 0; i < LINK_PEERS; i++) {
+        Player* friend = Link_GetFriend(i);
+
+        if ((friend != NULL) && (Math_Vec3f_DistXZ(&friend->actor.world.pos, &blast->center) < (blast->radius + 180.0f))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The oldest one that isn't here, or the oldest one here that nobody is close to
+static s32 FindOldest(PlayState* play, s32 isHere) {
+    s32 best = -1;
+    s32 i;
+
+    for (i = 0; i < sBlastCount; i++) {
+        if (((sBlasts[i].scene == play->sceneId) == isHere) && ((best < 0) || (sBlasts[i].time < sBlasts[best].time)) &&
+            (!isHere || !IsNearAnyone(play, &sBlasts[i]))) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+// Everything once more, from what the area looked like at first
+static void Redo(PlayState* play) {
+    s32 i;
+
+    Restore(play);
+    sFlipFrame = play->gameplayFrames;
+    for (i = 0; i < sBlastCount; i++) {
+        if ((sBlasts[i].scene == play->sceneId) && (sBlasts[i].room == play->roomCtx.curRoom.num)) {
+            DoBlast(play, &sBlasts[i]);
+        }
+    }
+    if (!sIsBlank) {
+        BuildAll(play);
+        UpdateCollision(play);
+    }
+    Surface_Forget();
+}
+
+// There's only room for so many holes in an area. Fills up some of the oldest, so that this doesn't happen every time.
+static s32 FillOldest(PlayState* play) {
+    s32 here = 0;
+    s32 count;
+    s32 i;
+
+    if ((play->gameplayFrames - sFlipFrame) < 5) {
+        return false; // The previous picture may still be busy with the other pool.
+    }
+    for (i = 0; i < sBlastCount; i++) {
+        here += sBlasts[i].scene == play->sceneId;
+    }
+    if (here < 8) {
+        return false; // Then something else is in the way.
+    }
+    count = here / 4;
+    for (i = 0; i < count; i++) {
+        s32 oldest = FindOldest(play, true);
+
+        if (oldest < 0) {
+            break;
+        }
+        RemoveBlast(oldest, true);
+    }
+    if (i == 0) {
+        return false;
+    }
+    Redo(play);
+    return !IsFull();
 }
 
 static Blast* AddBlast(PlayState* play, const Vec3f* center, const Vec3f* normal, f32 radius, f32 floorY, s32 material,
                        s32 isGround) {
     Blast* blast;
-    s32 i;
 
     if (sBlastCount >= MAX_BLASTS) {
-        // The oldest one in some other area
-        for (i = 0; i < sBlastCount; i++) {
-            if (sBlasts[i].scene != play->sceneId) {
-                break;
-            }
+        s32 oldest = FindOldest(play, false);
+
+        if (oldest >= 0) {
+            RemoveBlast(oldest, true);
         }
-        if (i == sBlastCount) {
-            return NULL;
-        }
-        for (; i < (sBlastCount - 1); i++) {
-            sBlasts[i] = sBlasts[i + 1];
-        }
-        sBlastCount--;
+    }
+    if (((sBlastCount >= MAX_BLASTS) || IsFull()) && !FillOldest(play)) {
+        return NULL;
     }
     blast = &sBlasts[sBlastCount++];
     blast->scene = play->sceneId;
@@ -3247,7 +3369,10 @@ static Blast* AddBlast(PlayState* play, const Vec3f* center, const Vec3f* normal
     blast->normal = *normal;
     blast->radius = radius;
     blast->floorY = floorY;
-    blast->known = Link_GetKnown();
+    // Every game that is here makes the same hole by itself. Those where that didn't work get to hear about it later, or
+    // they would see someone fall through the ground.
+    blast->known = 0;
+    blast->wait = 60;
     if (!DoBlast(play, blast)) {
         sBlastCount--;
         return NULL;
@@ -3352,6 +3477,9 @@ void Carve_Update(PlayState* play) {
         sIsOn = false;
         return;
     }
+    for (i = 0; i < sBlastCount; i++) {
+        sBlasts[i].wait -= sBlasts[i].wait > 0;
+    }
     if (play->roomCtx.prevRoom.num >= 0) {
         return; // Still on the way from one room to another
     }
@@ -3365,7 +3493,12 @@ void Carve_Update(PlayState* play) {
         sRoomNum = room->num;
         isNew = true;
     }
-    if (sHasNews) {
+    if (sMustRedo && ((play->gameplayFrames - sFlipFrame) >= 5)) {
+        sMustRedo = sHasNews = false;
+        Redo(play);
+        return;
+    }
+    if (sHasNews && MakeRoom(play)) {
         sHasNews = false;
         isNew = true;
     }
@@ -3376,6 +3509,12 @@ void Carve_Update(PlayState* play) {
         Blast* blast = &sBlasts[i];
 
         if ((blast->scene == play->sceneId) && (blast->room == room->num) && !blast->isDrawn) {
+            if (IsFull()) {
+                if (FillOldest(play)) {
+                    return; // That did all of them.
+                }
+                break;
+            }
             DoBlast(play, blast);
         }
     }
@@ -3413,35 +3552,6 @@ void Carve_HoldPlayer(PlayState* play) {
     actor->prevPos = actor->world.pos;
     actor->floorHeight = sSafeFloor;
     player->speedXZ = 0.0f;
-}
-
-static f32 GetBoxDist(const Vec3f* pos, const Vec3f* min, const Vec3f* max) {
-    Vec3f away;
-
-    away.x = pos->x - CLAMP(pos->x, min->x, max->x);
-    away.y = pos->y - CLAMP(pos->y, min->y, max->y);
-    away.z = pos->z - CLAMP(pos->z, min->z, max->z);
-    return sqrtf(Dot(&away, &away));
-}
-
-s32 Carve_Touches(const Vec3f* min, const Vec3f* max) {
-    s32 i;
-
-    if (sIsBlank) {
-        return false;
-    }
-    for (i = 0; i < sBlastCount; i++) {
-        if (sBlasts[i].isDrawn && (GetBoxDist(&sBlasts[i].center, min, max) < ((sBlasts[i].radius * 1.3f) + 10.0f))) {
-            return true;
-        }
-    }
-    // Large ones that were hit somewhere else
-    for (i = 0; i < sPatchCount; i++) {
-        if (sPatches[i].isUsed && (GetBoxDist(&sPatches[i].center, min, max) < (sPatches[i].radius + 5.0f))) {
-            return true;
-        }
-    }
-    return false;
 }
 
 s32 Carve_IsInGround(const Vec3f* pos) {
@@ -3535,26 +3645,20 @@ void Carve_Forget(u32 time) {
 
 void Carve_ForgetAll(void) {
     sBlastCount = 0;
+    bzero(sFilled, sizeof(sFilled));
 }
 
-// What is here can't be undone before the area is left.
-void Carve_ForgetElsewhere(s32 scene) {
-    s32 count = 0;
-    s32 i;
-
-    for (i = 0; i < sBlastCount; i++) {
-        if (sBlasts[i].scene == scene) {
-            sBlasts[count++] = sBlasts[i];
-        }
-    }
-    sBlastCount = count;
+// We join someone else's game. With our own holes on top of theirs there would soon be no room for new ones.
+void Carve_StartOver(void) {
+    Carve_ForgetAll();
+    sMustRedo = true;
 }
 
 void Carve_Tell(void) {
     s32 i;
 
     for (i = 0; sIsReady && (i < sBlastCount); i++) {
-        if (Link_CanTell(sBlasts[i].known)) {
+        if ((sBlasts[i].wait == 0) && Link_CanTell(sBlasts[i].known)) {
             Blast news = sBlasts[i];
 
             sBlasts[i].known |= gLinkTell;
@@ -3562,25 +3666,50 @@ void Carve_Tell(void) {
             Link_Tell(MEM_BLAST, news.time, &news, sizeof(Blast));
         }
     }
+    for (i = 0; i < MAX_FILLED; i++) {
+        if ((sFilled[i].radius > 0.0f) && Link_CanTell(sFilled[i].known)) {
+            sFilled[i].known |= gLinkTell;
+            Link_Tell(MEM_BLAST, sFilled[i].time, &sFilled[i], sizeof(Blast));
+        }
+    }
 }
 
 void Carve_Learn(PlayState* play, void* data, s32 bytes) {
     Blast* news = data;
+    f32 reach = 1.0f;
     s32 i;
 
-    if (!MEM_IS(Blast, bytes) || (news->material > 2)) {
+    if (!MEM_IS(Blast, bytes) || (news->material > MATERIAL_FILLED)) {
         return;
+    }
+    if (news->material == MATERIAL_FILLED) {
+        reach = 6.0f;
     }
     Prepare();
     for (i = 0; i < sBlastCount; i++) {
         if ((sBlasts[i].scene == news->scene) && (sBlasts[i].isGround == news->isGround) &&
-            (fabsf(sBlasts[i].center.x - news->center.x) < 1.0f) && (fabsf(sBlasts[i].center.y - news->center.y) < 1.0f) &&
-            (fabsf(sBlasts[i].center.z - news->center.z) < 1.0f)) {
+            (fabsf(sBlasts[i].center.x - news->center.x) < reach) && (fabsf(sBlasts[i].center.y - news->center.y) < reach) &&
+            (fabsf(sBlasts[i].center.z - news->center.z) < reach)) {
+            if (news->material == MATERIAL_FILLED) {
+                RemoveBlast(i, false);
+                sMustRedo |= news->scene == play->sceneId;
+            }
             return;
         }
     }
-    if (sBlastCount >= MAX_BLASTS) {
+    if (news->material == MATERIAL_FILLED) {
         return;
+    }
+    if (sBlastCount >= MAX_BLASTS) {
+        i = FindOldest(play, false);
+        if (i < 0) {
+            i = FindOldest(play, true);
+            sMustRedo = true;
+        }
+        if (i < 0) {
+            return;
+        }
+        RemoveBlast(i, true);
     }
     sBlasts[sBlastCount] = *news;
     sBlasts[sBlastCount].isDrawn = sBlasts[sBlastCount].isSolid = false;
@@ -3593,6 +3722,9 @@ void Carve_MarkKnown(u8 set, u8 clear) {
 
     for (i = 0; i < sBlastCount; i++) {
         LINK_MARK(sBlasts[i].known, set, clear);
+    }
+    for (i = 0; i < MAX_FILLED; i++) {
+        LINK_MARK(sFilled[i].known, set, clear);
     }
 }
 

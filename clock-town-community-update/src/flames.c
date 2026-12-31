@@ -48,7 +48,6 @@ static Pool sPools[MAX_POOLS];
 static Vec3f sScorches[SCORCHES];
 static s32 sNextScorch;
 static s32 sNextDrop;
-static s32 sNextPool;
 static Vec3f sPilot;
 static s16 sPilotTimer;
 static s16 sFlow; // Not 0 while it is shooting
@@ -374,7 +373,7 @@ static void BurnPlayer(PlayState* play, Player* player) {
     s32 i;
 
     if ((gSaveContext.save.saveInfo.playerData.health <= 0) || Vest_IsActive() || Vehicle_IsDriving() || Feral_IsActive() ||
-        Grab_IsActive() || Burrow_IsActive() || !IsSafeToAttack(play, player)) {
+        Grab_IsActive() || Izuna_IsActive() || Burrow_IsActive() || !IsSafeToAttack(play, player)) {
         sPlayerBurn = 0;
         return;
     }

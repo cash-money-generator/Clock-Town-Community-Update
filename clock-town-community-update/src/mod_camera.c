@@ -1,4 +1,5 @@
 #include "base.h"
+#include "z64quake.h"
 
 // A second camera that temporarily takes over. The normal one keeps following the player in the background.
 
@@ -65,6 +66,20 @@ void ModCamera_Set(PlayState* play, Vec3f* at, Vec3f* eye, f32 fov) {
     }
     Play_SetCameraAtEye(play, sCamId, at, &pos);
     Play_SetCameraFov(play, sCamId, fov);
+}
+
+// The game's own shaking is for its own camera, and wouldn't be seen through this one. It also works while everything else is
+// frozen.
+void ModCamera_Shake(PlayState* play, s32 up, s32 side, s32 roll, s32 time) {
+    s16 quake;
+
+    if ((sCamId == CAM_ID_NONE) || (play->activeCamId != sCamId)) {
+        return;
+    }
+    quake = Quake_Request(Play_GetCamera(play, sCamId), QUAKE_TYPE_3);
+    Quake_SetSpeed(quake, 25000);
+    Quake_SetPerturbations(quake, up, side, 0, roll);
+    Quake_SetDuration(quake, time);
 }
 
 void ModCamera_End(PlayState* play) {

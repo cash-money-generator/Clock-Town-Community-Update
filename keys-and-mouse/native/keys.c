@@ -27,7 +27,6 @@ EXPORT u32 recomp_api_version = 1;
 
 #define ACTIONS 32
 #define NAME_MAX 32
-#define KEYS 512
 #define CODE_MOUSE 1000 // And the number of the button
 #define CODE_WHEEL_UP 2000
 #define CODE_WHEEL_DOWN 2001

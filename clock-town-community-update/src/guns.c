@@ -7,6 +7,7 @@
 #include "gun_pose.h"
 #include "gun_sound.h"
 #include "gun_wheel.h"
+#include "emotes.h"
 #include "flames.h"
 #include "recompconfig.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
@@ -199,6 +200,8 @@ typedef struct {
     f32 body;
     f32 arms;
     f32 lag; // The barrel comes a bit later when he turns
+    f32 seatTurn; // In a vehicle: how far he turns away from where it goes
+    f32 seatHips; // And how much of that is more than his back can do
     f32 swayX;
     f32 swayZ;
     f32 swayYaw;
@@ -311,6 +314,10 @@ s32 Guns_AreOut(void) {
     return sIsActive;
 }
 
+s32 Guns_AreAimed(void) {
+    return sIsAiming;
+}
+
 void Guns_Reset(void) {
     sIsActive = sIsAiming = sHasCamera = false;
     sHasGunMtx = sIsPosed = false;
@@ -331,6 +338,7 @@ void Guns_Reset(void) {
     sFlameTime = sFlameFade = 0;
     Flames_Reset();
     GunWheel_Reset();
+    Emotes_Reset();
     GunSound_OnPlayDestroy();
 }
 
@@ -401,21 +409,39 @@ static void ListenForSong(PlayState* play) {
 
 // Input
 
-static s32 CanUseGuns(PlayState* play, Player* player) {
+static s32 sCanSit; // While the guns ask
+
+// Nothing keeps him from standing there and using his hands.
+s32 Guns_IsFree(PlayState* play, Player* player) {
     u32 busy = PLAYER_STATE1_1 | PLAYER_STATE1_20 | PLAYER_STATE1_TALKING | PLAYER_STATE1_DEAD | PLAYER_STATE1_200 |
                PLAYER_STATE1_400 | PLAYER_STATE1_CARRYING_ACTOR | PLAYER_STATE1_2000 | PLAYER_STATE1_4000 |
                PLAYER_STATE1_100000 | PLAYER_STATE1_200000 | PLAYER_STATE1_800000 | PLAYER_STATE1_8000000 |
                PLAYER_STATE1_20000000 | PLAYER_STATE1_80000000;
 
-    return ((player->transformation == PLAYER_FORM_HUMAN) || (player->transformation == PLAYER_FORM_ZORA) ||
-            (player->transformation == PLAYER_FORM_FIERCE_DEITY)) &&
-           !Vehicle_IsDriving() && !Execution_IsActive() && !Feral_IsActive() && !Vest_IsActive() &&
+    return (!Vehicle_IsDriving() || (sCanSit && Vehicle_IsShooter())) && !Execution_IsActive() && !Feral_IsActive() && !Vest_IsActive() &&
            (player->actor.init == NULL) && (play->csCtx.state == CS_STATE_IDLE) &&
            (CutsceneManager_GetCurrentCsId() == CS_ID_NONE) && !IsTextOpen(play) &&
            (play->transitionTrigger == TRANS_TRIGGER_OFF) && (play->transitionMode == TRANS_MODE_OFF) &&
            !Player_InCsMode(play) && (player->heldActor == NULL) && (player->rideActor == NULL) &&
            !(player->stateFlags1 & busy) && !(player->stateFlags3 & PLAYER_STATE3_1000) &&
            (gSaveContext.save.saveInfo.playerData.health > 0) && (gSaveContext.gameMode == GAMEMODE_NORMAL);
+}
+
+// Also next to or behind someone who drives
+static s32 CanUseGuns(PlayState* play, Player* player) {
+    s32 isFree;
+
+    sCanSit = true;
+    isFree = Guns_IsFree(play, player);
+    sCanSit = false;
+    return isFree && ((player->transformation == PLAYER_FORM_HUMAN) || (player->transformation == PLAYER_FORM_ZORA) ||
+                      (player->transformation == PLAYER_FORM_FIERCE_DEITY));
+}
+
+void Guns_PutAway(void) {
+    if (sIsOut) {
+        ToggleGuns();
+    }
 }
 
 // With the hookshot in his hands there is no room for a gun, so he puts it away after the song, in the same way as with A.
@@ -456,7 +482,7 @@ static void SelectGun(s32 gun) {
 // For the add-on with keys of your own: what the buttons and the mouse do at the moment
 RECOMP_EXPORT u32 AttackNpcs_GetMode(void) {
     return (Vehicle_IsDriving() ? 1 : 0) | (sIsActive ? 2 : 0) | (sIsAiming ? 4 : 0) | (GunWheel_HoldsCamera() ? 8 : 0) |
-           (Vehicle_IsFlying() ? 16 : 0);
+           (Vehicle_IsFlying() ? 16 : 0) | (Vehicle_IsShooter() ? 32 : 0);
 }
 
 RECOMP_EXPORT void AttackNpcs_SwitchGun(s32 step) {
@@ -477,7 +503,8 @@ static u16 GetOcarinaButton(void) {
     return 0;
 }
 
-static void Aim(void) {
+// How far the gyroscope, the mouse and the right stick turn the aim, which is the same as for the bow. Down is positive.
+void Guns_ReadAim(f32* yawOut, f32* pitchOut) {
     f32 gyroX;
     f32 gyroY;
     f32 mouseX;
@@ -490,7 +517,6 @@ static void Aim(void) {
     s32 invertX;
     s32 invertY;
 
-    // Same as for the bow
     recomp_get_gyro_deltas(&gyroX, &gyroY);
     if (IsMenuOpen()) {
         gyroX = gyroY = 0.0f;
@@ -505,6 +531,15 @@ static void Aim(void) {
     stickY = CLAMP(stickY, -1.0f, 1.0f) * (invertY ? -1.0f : 1.0f);
     yaw -= stickX * (0.3f + (0.7f * fabsf(stickX))) * 1150.0f * speed;
     pitch += stickY * (0.3f + (0.7f * fabsf(stickY))) * 750.0f * speed;
+    *yawOut = yaw;
+    *pitchOut = pitch;
+}
+
+static void Aim(void) {
+    f32 yaw;
+    f32 pitch;
+
+    Guns_ReadAim(&yaw, &pitch);
 
     // Keep the fractions, so that slow movements aren't lost.
     yaw = CLAMP(yaw + sRestYaw, -30000.0f, 30000.0f);
@@ -549,6 +584,7 @@ void Guns_PreUpdate(PlayState* play) {
     f32 stickY;
     s32 wasAiming = sIsAiming;
     s32 pick = 0;
+    s32 isSeated = Vehicle_IsShooter();
     s32 i;
 
     GunSound_Update();
@@ -610,7 +646,8 @@ void Guns_PreUpdate(PlayState* play) {
         static const u16 sQuickButtons[QUICK_BUTTONS] = { BTN_CLEFT, BTN_CDOWN, BTN_CRIGHT };
 
         for (i = 0; i < QUICK_BUTTONS; i++) {
-            if (CHECK_BTN_ALL(press, sQuickButtons[i]) && !Vehicle_IsCallHeld(input)) {
+            // Sitting next to a driver, C-Left still gets him out.
+            if (CHECK_BTN_ALL(press, sQuickButtons[i]) && !Vehicle_IsCallHeld(input) && !(isSeated && (i == 0))) {
                 SelectGun(GunWheel_GetQuick(i));
                 break;
             }
@@ -620,6 +657,9 @@ void Guns_PreUpdate(PlayState* play) {
     // The sword, the shield and the items stay where they are.
     if (Vehicle_IsCallHeld(input)) {
         taken &= ~BTN_CDOWN;
+    }
+    if (isSeated) {
+        taken &= ~BTN_CLEFT;
     }
     if (sIsAiming) {
         taken |= BTN_CUP;
@@ -644,17 +684,23 @@ void Guns_PreUpdate(PlayState* play) {
     }
     if (sIsAiming) {
         if (!wasAiming) {
-            sAimYaw = Camera_GetCamDirYaw(GET_ACTIVE_CAM(play));
+            sAimYaw = isSeated ? Math_Vec3f_Yaw(&play->view.eye, &play->view.at) : Camera_GetCamDirYaw(GET_ACTIVE_CAM(play));
             sAimPitch = 0;
             sClimb = 0;
             sLastAimYaw = sAimYaw;
-            sTurn += (s16)(player->actor.shape.rot.y - sAimYaw);
+            sTurn = isSeated ? 0 : (s16)(sTurn + (s16)(player->actor.shape.rot.y - sAimYaw));
         }
         if (!GunWheel_HoldsCamera()) {
             Aim();
         }
-        player->parallelYaw = sAimYaw;
-        player->actor.shape.rot.y = sAimYaw;
+        if (!isSeated) {
+            player->parallelYaw = sAimYaw;
+            player->actor.shape.rot.y = sAimYaw;
+        }
+    } else if (isSeated && ((sTrigger > 0) || sIsHeld || (sHip > 0))) {
+        // Where he looks, because he can't turn around himself
+        sAimYaw = Math_Vec3f_Yaw(&play->view.eye, &play->view.at);
+        sAimPitch = 0;
     }
 }
 
@@ -850,6 +896,7 @@ static f32 GetHead(PlayState* play, Actor* actor, Cylinder16* dim, Vec3f* pos) {
 // Follows a bullet, and returns how far it gets. hit->col stays NULL if there's nobody in the way.
 static f32 Trace(PlayState* play, Player* player, Vec3f* from, Vec3f* dir, f32 length, GunHit* hit, s32* isWall) {
     s32 isDrawn;
+    Player* driver = Vehicle_GetShootersDriver(); // He shoots past the one who sits in front of him.
     CollisionCheckContext* colChkCtx = &play->colChkCtx;
     Vec3f to = Along(from, dir, length);
     Vec3f wall;
@@ -879,7 +926,8 @@ static f32 Trace(PlayState* play, Player* player, Vec3f* from, Vec3f* dir, f32 l
             continue;
         }
         actor = col->actor;
-        if ((actor == NULL) || (actor == &player->actor) || (actor == sTraceIgnored) || (actor->update == NULL)) {
+        if ((actor == NULL) || (actor == &player->actor) || (actor == sTraceIgnored) || (actor->update == NULL) ||
+            ((driver != NULL) && (actor == &driver->actor))) {
             continue;
         }
         isFriend = Link_IsFriend(actor);
@@ -960,7 +1008,7 @@ static void AddHit(GunHit* hit, s32 gun) {
 
     // The pellets of a shotgun add up.
     for (i = 0; i < sHitCount; i++) {
-        if (sHits[i].actor == hit->actor) {
+        if ((sHits[i].actor == hit->actor) && ((hit->col != NULL) || (sHits[i].piece == hit->piece))) {
             sHits[i].count++;
             sHits[i].damage += sSpecs[gun].damage;
             if (hit->isHead && !sHits[i].isHead) {
@@ -1348,6 +1396,10 @@ static void UpdateGrenades(PlayState* play, Player* player) {
 // Shooting
 
 static void GetShoulder(Player* player, Vec3f* pos) {
+    if (Vehicle_IsShooter()) {
+        Vehicle_GetShoulder(player, pos);
+        return;
+    }
     *pos = player->actor.world.pos;
     pos->y += (player->transformation == PLAYER_FORM_HUMAN) ? 38.0f : 54.0f;
 }
@@ -1415,6 +1467,7 @@ static void UpdateShoulder(PlayState* play, Player* player, s32 isInstant) {
 static void GetCameraPlace(PlayState* play, Player* player, Vec3f* at, Vec3f* eye, Vec3f* dir) {
     f32 size = (player->transformation == PLAYER_FORM_HUMAN) ? 1.0f : 1.3f;
     f32 out = 20.0f * size * fabsf(sSide);
+    f32 back = 62.0f;
     Vec3f side;
     Vec3f hit;
     CollisionPoly* poly;
@@ -1426,13 +1479,17 @@ static void GetCameraPlace(PlayState* play, Player* player, Vec3f* at, Vec3f* ey
     side.z = (sSide < 0.0f) ? -Math_SinS(sAimYaw) : Math_SinS(sAimYaw);
     GetShoulder(player, at);
     at->y += (8.0f * size) + sLift;
+    if (Vehicle_IsShooter()) {
+        at->y += Vehicle_GetCameraLift(); // Over the back of the car
+        back = 86.0f;
+    }
     *eye = Along(at, &side, 30.0f * size);
     if (BgCheck_CameraLineTest1(&play->colCtx, at, eye, &hit, &poly, true, true, true, true, &bgId)) {
         *at = Along(at, &side, CLAMP(Math_Vec3f_DistXYZ(at, &hit) - 10.0f, 0.0f, out));
     } else {
         *at = Along(at, &side, out);
     }
-    *eye = Along(at, dir, -62.0f * size);
+    *eye = Along(at, dir, -back * size);
 }
 
 static void EjectCasing(PlayState* play, s32 isShell) {
@@ -1593,8 +1650,69 @@ static void AddBullets(Vec3f* start, s16 yaw, s16 pitch, f32 spread, s32 gun, u3
 
 static u8 sHasFired; // Nobody has heard it yet
 
+// The guns in the doors of a helicopter
+typedef struct {
+    Vec3f pos;
+    Vec3f dir;
+    u8 time;
+} DoorFlash;
+
+static DoorFlash sDoorFlashes[LINK_PEERS + 1]; // The last one is our own.
+static s16 sDoorKick;
+
+static void ShowDoorFlash(s32 index, Vec3f* pos, s16 yaw, s16 pitch) {
+    sDoorFlashes[index].pos = *pos;
+    GetDir(yaw, pitch, &sDoorFlashes[index].dir);
+    sDoorFlashes[index].time = 2;
+}
+
+// Hits what is below the crosshair, although the barrel is somewhat lower than his eyes.
+void Guns_FireDoorGun(PlayState* play, Player* player, Vec3f* eye, Vec3f* dir, Vec3f* muzzle) {
+    GunHit hit;
+    Vec3f from = Along(eye, dir, 24.0f);
+    Vec3f to;
+    s32 isWall;
+    s16 yaw;
+    s16 pitch;
+    u32 seed = Rand_Next();
+    f32 dist = Trace(play, player, &from, dir, 3000.0f, &hit, &isWall);
+
+    Corpse_Trace(play, &from, dir, &dist, &hit);
+    to = Along(&from, dir, MAX(dist, 20.0f));
+    to.x -= muzzle->x;
+    to.y -= muzzle->y;
+    to.z -= muzzle->z;
+    yaw = Math_Atan2S(to.x, to.z);
+    pitch = -Math_Atan2S(to.y, sqrtf(SQ(to.x) + SQ(to.z)));
+    AddBullets(muzzle, yaw, pitch, 0x70, GUN_AK, seed);
+    if (Link_CanSend()) {
+        u32 words[7];
+
+        words[0] = GUN_AK;
+        words[1] = Link_Word(muzzle->x);
+        words[2] = Link_Word(muzzle->y);
+        words[3] = Link_Word(muzzle->z);
+        words[4] = LINK_PACK(yaw, pitch);
+        words[5] = Link_Word(112.0f);
+        words[6] = seed;
+        Link_Send(LINK_SHOT, words, 7);
+    }
+    ShowDoorFlash(LINK_PEERS, muzzle, yaw, pitch);
+    sDoorKick = 3;
+    sHasFired = true;
+    PlaySound(GUN_SOUND_AK, 1.75f);
+    Rumble_Request(0.0f, 170, 4, 40);
+    if (sLight == NULL) {
+        sLight = LightContext_InsertLight(play, &play->lightCtx, &sLightInfo);
+    }
+    Lights_PointNoGlowSetInfo(&sLightInfo, muzzle->x, muzzle->y, muzzle->z, 255, 200, 110, 330);
+    sLightTimer = 2;
+}
+
 
 // Where a shot starts, and which way it goes
+static Vec3f sDrawnPos; // Where he was when he was drawn for the last time
+
 static void GetShot(PlayState* play, Player* player, Vec3f* muzzlePos, Vec3f* startPos, s16* yawOut, s16* pitchOut) {
     Vec3f target;
     Vec3f from;
@@ -1606,7 +1724,7 @@ static void GetShot(PlayState* play, Player* player, Vec3f* muzzlePos, Vec3f* st
     Vec3f eye;
     GunHit hit;
     s32 isWall;
-    s16 yaw = player->actor.shape.rot.y;
+    s16 yaw = Vehicle_IsShooter() ? sAimYaw : player->actor.shape.rot.y;
     s16 pitch = 0;
     f32 dist;
 
@@ -1626,6 +1744,11 @@ static void GetShot(PlayState* play, Player* player, Vec3f* muzzlePos, Vec3f* st
         Matrix_Put(&sGunMtx);
         Matrix_MultVec3f(&barrel, &muzzle);
         Matrix_Pop();
+        if (Vehicle_IsShooter()) {
+            // Much faster than he can run
+            Math_Vec3f_Diff(&player->actor.world.pos, &sDrawnPos, &dir);
+            Math_Vec3f_Sum(&muzzle, &dir, &muzzle);
+        }
     }
     start = muzzle;
     // Close to a wall, the end of the barrel can be on the other side of it.
@@ -1669,13 +1792,18 @@ static void SprayFire(PlayState* play, Player* player) {
     Vec3f muzzle;
     Vec3f start;
     Vec3f dir;
+    Vec3f velocity;
     s16 yaw;
     s16 pitch;
     s32 i;
 
     GetShot(play, player, &muzzle, &start, &yaw, &pitch);
     GetDir(yaw, pitch - 0x180, &dir); // A bit up, because it falls
-    Flames_Shoot(&start, &dir, &player->actor.velocity);
+    velocity = player->actor.velocity;
+    if (Vehicle_IsShooter()) {
+        Vehicle_GetVelocity(&velocity);
+    }
+    Flames_Shoot(&start, &dir, &velocity);
     if (Link_CanSend()) {
         SendRay(LINK_FIRE, &start, &dir);
     }
@@ -1722,6 +1850,13 @@ static void Fire(PlayState* play, Player* player) {
     }
     if (sGun == GUN_LAUNCHER) {
         GetDir(yaw, pitch, &dir);
+        if (Vehicle_IsShooter()) {
+            // It keeps the speed of the vehicle.
+            Vec3f velocity;
+
+            Vehicle_GetVelocity(&velocity);
+            dir = Along(&dir, &velocity, 1.0f / GRENADE_SPEED);
+        }
         ThrowGrenade(&start, &dir);
         sDrum += 1.0f;
     }
@@ -1925,14 +2060,13 @@ static void UpdateGun(PlayState* play, Player* player) {
 
     UpdateReload(play, player);
     if ((sGun == GUN_FLAMER) && sHasGunMtx && (sSwap == 0) && (sPlace.scale > 0.0f)) {
-        Vec3f nozzle = { 0.0f, 0.0f, 0.0f };
+        // The tip of the thin pipe below the nozzle
+        Vec3f burner = { 0.0f, 0.56f * sPlace.scale, 15.85f * sPlace.scale };
         Vec3f pilot;
 
-        nozzle.y = (GunPose_GetMuzzle(sGun, true) + 0.2f) * sPlace.scale;
-        nozzle.z = (GunPose_GetMuzzle(sGun, false) + 0.3f) * sPlace.scale;
         Matrix_Push();
         Matrix_Put(&sGunMtx);
-        Matrix_MultVec3f(&nozzle, &pilot);
+        Matrix_MultVec3f(&burner, &pilot);
         Matrix_Pop();
         Flames_SetPilot(&pilot);
     }
@@ -2004,7 +2138,8 @@ static void UpdateGun(PlayState* play, Player* player) {
 }
 
 static void UpdateCamera(PlayState* play, Player* player) {
-    Camera* mainCam = Play_GetCamera(play, CAM_ID_MAIN);
+    // The one that follows a vehicle has already been moved for this update.
+    Camera* mainCam = Vehicle_IsShooter() ? GET_ACTIVE_CAM(play) : Play_GetCamera(play, CAM_ID_MAIN);
     Vec3f at;
     Vec3f eye;
     Vec3f dir;
@@ -2063,6 +2198,10 @@ static void UpdateEffects(PlayState* play) {
     s32 i;
 
     DECR(sFlash);
+    DECR(sDoorKick);
+    for (i = 0; i < ARRAY_COUNT(sDoorFlashes); i++) {
+        DECR(sDoorFlashes[i].time);
+    }
     if (sLightTimer > 0) {
         sLightTimer--;
     } else if (sLight != NULL) {
@@ -2141,7 +2280,7 @@ void Guns_PostUpdate(PlayState* play) {
         sFlameTime = 0;
     }
     if (sIsActive) {
-        if (sIsAiming) {
+        if (sIsAiming && !Vehicle_IsShooter()) {
             player->actor.shape.rot.y = player->parallelYaw = sAimYaw;
         }
         UpdateGun(play, player);
@@ -2210,6 +2349,21 @@ static void UpdateLook(PlayState* play, Player* player, const Frame* root, f32 u
     }
     Math_StepToF(&sLook.reloadMix, (sReload > 0) ? 1.0f : 0.0f, 0.2f);
 
+    if (Vehicle_IsDrawingShooter()) {
+        f32 turn = (sAim > 0.5f) ? BINANG_TO_RAD((s16)(sAimYaw - player->actor.shape.rot.y)) : 0.0f;
+        f32 rest = turn - sLook.seatTurn;
+
+        // The short way around
+        rest = (rest > 3.14159265f) ? (rest - 6.2831853f) : (rest < -3.14159265f) ? (rest + 6.2831853f) : rest;
+        sLook.seatTurn += rest * 0.55f;
+        sLook.seatTurn = (sLook.seatTurn > 3.14159265f)    ? (sLook.seatTurn - 6.2831853f)
+                         : (sLook.seatTurn < -3.14159265f) ? (sLook.seatTurn + 6.2831853f)
+                                                           : sLook.seatTurn;
+        rest = (sLook.seatTurn > 1.3f) ? (sLook.seatTurn - 1.3f) : (sLook.seatTurn < -1.3f) ? (sLook.seatTurn + 1.3f) : 0.0f;
+        Follow(&sLook.seatHips, rest, 0.4f);
+    } else {
+        sLook.seatTurn = sLook.seatHips = 0.0f;
+    }
     lag = sIsAiming ? CLAMP((s16)(sAimYaw - sLastAimYaw) * (3.14159265f / 32768.0f) * -0.6f, -0.14f, 0.14f) : 0.0f;
     sLastAimYaw = sAimYaw;
     Follow(&sLook.lag, lag, 0.4f);
@@ -2298,6 +2452,9 @@ void Guns_BeforePlayerDraw(PlayState* play, Player* player) {
 
     sIsPosed = false;
     sHasGunMtx = false;
+    if (player == GET_PLAYER(play)) {
+        sDrawnPos = player->actor.world.pos;
+    }
     if ((joints == NULL) || (!sIsActive && ((sLook.arms <= 0.0f) || Vehicle_IsDriving() || Feral_IsActive() ||
                                             (sLook.form != player->transformation)))) {
         sLook.arms = sLook.body = 0.0f;
@@ -2351,6 +2508,11 @@ void Guns_BeforePlayerDraw(PlayState* play, Player* player) {
         RotateFrame(&root, turn);
         SetJoint(&joints[JOINT_ROOT], &sWorld, &root);
         RotateFrame(&root, -yaw); // What follows is seen from his back.
+    } else if (Vehicle_IsDrawingShooter() && (sLook.seatTurn != 0.0f)) {
+        // On his seat only his back turns, and his hips if that isn't enough.
+        RotateFrame(&root, sLook.seatHips);
+        SetJoint(&joints[JOINT_ROOT], &sWorld, &root);
+        RotateFrame(&root, -sLook.seatTurn);
     }
 
     pose.form = player->transformation;
@@ -2719,8 +2881,38 @@ static void DrawFlash(PlayState* play) {
     Matrix_Pop();
 }
 
+static void DrawDoorFlash(PlayState* play, DoorFlash* flash, f32 size) {
+    Vec3f side = { 0.0f, 0.0f, 0.0f };
+    Vec3f up;
+    Vec3f end;
+    s32 start = Rand_ZeroOne() * 65535.0f;
+    s32 i;
+
+    side.x = flash->dir.z;
+    side.z = -flash->dir.x;
+    Normalize(&side);
+    up = Cross(&flash->dir, &side);
+    for (i = 0; i < 7; i++) {
+        s16 angle = start + ((i * 0x10000) / 7);
+        f32 length = size * (8.0f + (Rand_ZeroOne() * 7.0f));
+
+        end = Along(&flash->pos, &side, Math_SinS(angle) * length * 0.7f);
+        end = Along(&end, &up, Math_CosS(angle) * length * 0.7f);
+        end = Along(&end, &flash->dir, length * 0.7f);
+        DrawLine(play, &flash->pos, &end, size * 6.0f, 0.3f, 0xFFF4C0FF, 0xFF9020C0);
+    }
+    end = Along(&flash->pos, &flash->dir, size * 26.0f);
+    DrawLine(play, &flash->pos, &end, size * 8.0f, 0.5f, 0xFFFFFFFF, 0xFFB030A0);
+}
+
 static s32 IsAnythingFlying(void) {
     s32 i;
+
+    for (i = 0; i < ARRAY_COUNT(sDoorFlashes); i++) {
+        if (sDoorFlashes[i].time > 0) {
+            return true;
+        }
+    }
 
     for (i = 0; i < MAX_BULLETS; i++) {
         if ((sBullets[i].life != 0) || sBullets[i].isNew) {
@@ -2818,6 +3010,12 @@ static void DrawBullets(PlayState* play) {
         }
     }
     gLinkPeer = 0;
+    for (i = 0; i < ARRAY_COUNT(sDoorFlashes); i++) {
+        if (sDoorFlashes[i].time > 0) {
+            // His own is right in front of the camera.
+            DrawDoorFlash(play, &sDoorFlashes[i], ((i == LINK_PEERS) ? 0.6f : 1.5f) * ((sDoorFlashes[i].time == 2) ? 1.0f : 0.6f));
+        }
+    }
     Matrix_Pop();
     gDPPipeSync(POLY_XLU_DISP++);
     gSPSetGeometryMode(POLY_XLU_DISP++, G_CULL_BACK | G_LIGHTING | G_FOG);
@@ -2951,9 +3149,12 @@ static void DrawAmmo(PlayState* play) {
 }
 
 static void DrawCrosshair(PlayState* play) {
+    s32 isDoor = Vehicle_IsGunner();
+
     OPEN_DISPS(play->state.gfxCtx);
-    if (sIsAiming && (sReload == 0)) {
-        s32 gap = 4 + (s32)((sHeat * 4.0f) + (sKick * 5.0f)) + ((sGun == GUN_SHOTGUN) ? 7 : 0);
+    if (isDoor || (sIsAiming && (sReload == 0))) {
+        s32 gap = isDoor ? (5 + sDoorKick)
+                         : (4 + (s32)((sHeat * 4.0f) + (sKick * 5.0f)) + ((sGun == GUN_SHOTGUN) ? 7 : 0));
         s32 pass;
 
         Gfx_SetupDL39_Overlay(play->state.gfxCtx);
@@ -3050,10 +3251,11 @@ void Guns_Draw(PlayState* play) {
     DrawBullets(play);
     Flames_Draw(play);
     if (play->pauseCtx.state == PAUSE_STATE_OFF) {
-        if (sIsActive) {
+        if (sIsActive || Vehicle_IsGunner()) {
             DrawCrosshair(play);
         }
         GunWheel_Draw(play, sAmmo);
+        Emotes_Draw(play);
     }
 }
 
@@ -3160,7 +3362,11 @@ void Guns_OnLink(PlayState* play, LinkEvent event, u32* words, s32 size) {
         AddBullets(&pos, LINK_HIGH(words[4]), LINK_LOW(words[4]), CLAMP(Link_Float(words[5]), 0.0f, 8000.0f), gun, words[6]);
         near = CLAMP(1.1f - (Math_Vec3f_DistXYZ(&pos, &player->actor.world.pos) / 1700.0f), 0.12f, 1.0f);
         PlaySound(sSpecs[gun].sound, sSpecs[gun].volume * near);
-        sTheirHands.sFlash = 2;
+        if (Vehicle_IsFriendGunner(gLinkPeer)) {
+            ShowDoorFlash(gLinkPeer, &pos, LINK_HIGH(words[4]), LINK_LOW(words[4]));
+        } else {
+            sTheirHands.sFlash = 2;
+        }
         return;
     }
     pos.x = Link_Float(words[0]);

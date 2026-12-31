@@ -35,6 +35,7 @@ static struct {
 } sVest;
 
 static void Vest_Draw(Actor* thisx, PlayState* play);
+static void Body_Draw(Actor* thisx, PlayState* play);
 
 s32 Vest_IsActive(void) {
     return sVest.phase != VEST_IDLE;
@@ -54,7 +55,7 @@ void Vest_Reset(void) {
 
 // How he is drawn when he isn't blown up: a friend may still be in one piece.
 ActorFunc Vest_GetPlayerDraw(Player* player, ActorFunc draw) {
-    return (draw == Vest_Draw) ? GetNpcData(&player->actor)->originalDraw : draw;
+    return ((draw == Vest_Draw) || (draw == Body_Draw)) ? GetNpcData(&player->actor)->originalDraw : draw;
 }
 
 static void Vest_Draw(Actor* thisx, PlayState* play) {
@@ -164,6 +165,7 @@ static void UpdateFuse(PlayState* play, Player* player) {
 // ---- Of someone else ----
 
 static NpcData* sTheirPieces[LINK_PEERS];
+static u8 sIsTheirsDead[LINK_PEERS]; // In any other way. The body can be shot to pieces after that.
 static u8 sIsTheirsGone[LINK_PEERS];
 static s16 sTheirFrames[LINK_PEERS];
 
@@ -172,20 +174,192 @@ s32 Vest_IsFriendBlownUp(s32 peer) {
     return sIsTheirsGone[peer];
 }
 
-void Vest_ForgetFriend(s32 peer) {
-    sIsTheirsGone[peer] = false;
+s32 Vest_IsFriendDead(s32 peer) {
+    return sIsTheirsDead[peer];
 }
 
-void Vest_OnLink(s32 peer) {
+s32 Vest_IsFriendInPieces(s32 peer) {
+    return sIsTheirsDead[peer] && sTheirPieces[peer]->isEaten;
+}
+
+void Vest_ForgetFriend(s32 peer) {
+    sIsTheirsGone[peer] = false;
+    sIsTheirsDead[peer] = false;
+}
+
+static void ForgetBody(s32 peer);
+
+static s32 ClearPieces(s32 peer) {
     if (sTheirPieces[peer] == NULL) {
         sTheirPieces[peer] = recomp_alloc(sizeof(NpcData));
         if (sTheirPieces[peer] == NULL) {
-            return;
+            return false;
         }
     }
     bzero(sTheirPieces[peer], sizeof(NpcData));
+    return true;
+}
+
+static void InitBody(NpcData* data, Player* player, ActorFunc draw) {
+    data->defeated = true;
+    data->state = NPC_STATE_DYING;
+    data->skelAnime = &player->skelAnime;
+    data->originalDraw = draw;
+    data->canBleed = true;
+    data->dimRadius = 18;
+    data->dimHeight = 44;
+}
+
+// The torso goes once the limbs are off, like with everyone else.
+static void UpdateBody(PlayState* play, NpcData* data) {
+    s32 i;
+
+    if (data->linkAge == (s16)play->gameplayFrames) {
+        return;
+    }
+    data->linkAge = (s16)play->gameplayFrames;
+    data->timer = MIN(data->timer + 1, 1000);
+    if (data->gibTimer > 0) {
+        data->gibTimer--;
+        if ((data->severRequest == SEVER_NONE) || (data->gibTimer == 0)) {
+            data->gibTimer = 0;
+            data->severRequest = SEVER_NONE;
+            data->isEaten = true;
+            for (i = 0; i < data->pieceCount; i++) {
+                data->pieces[i].bleedTimer = 0;
+            }
+        }
+    }
+}
+
+// Our own, after someone shot it
+static void Body_Draw(Actor* thisx, PlayState* play) {
+    Player* player = (Player*)thisx;
+    NpcData* data = GetNpcData(thisx);
+    Vec3f focus = thisx->focus.pos;
+
+    if (!(player->stateFlags1 & PLAYER_STATE1_DEAD)) {
+        thisx->draw = data->originalDraw; // A fairy
+        bzero(data, sizeof(*data));
+        thisx->draw(thisx, play);
+        return;
+    }
+    UpdateBody(play, data);
+    Dismember_Draw(thisx, play, data);
+    if (data->isEaten) {
+        thisx->focus.pos = focus;
+    }
+}
+
+NpcData* Vest_GetBody(Actor* actor) {
+    s32 i;
+
+    for (i = 0; i < LINK_PEERS; i++) {
+        Player* friend = Link_GetFriend(i);
+
+        if ((friend != NULL) && (actor == &friend->actor)) {
+            return (sIsTheirsGone[i] || sIsTheirsDead[i]) ? sTheirPieces[i] : NULL;
+        }
+    }
+    return ((actor->draw == Body_Draw) || (actor->draw == Vest_Draw)) ? GetNpcData(actor) : NULL;
+}
+
+// The one with this number in every game, if he's dead
+Actor* Vest_GetBodyOf(PlayState* play, s32 peer) {
+    Player* player = GET_PLAYER(play);
+    Player* friend;
+
+    if (peer == Link_GetUs()) {
+        if ((player == NULL) || !(player->stateFlags1 & PLAYER_STATE1_DEAD) || (player->actor.draw == NULL)) {
+            return NULL;
+        }
+        if ((player->actor.draw != Body_Draw) && (player->actor.draw != Vest_Draw)) {
+            NpcData* data = GetNpcData(&player->actor);
+
+            if (Vehicle_IsDriving()) {
+                return NULL; // Or his own way to be drawn is in use
+            }
+            bzero(data, sizeof(*data));
+            InitBody(data, player, player->actor.draw);
+            data->timer = 10;
+            player->actor.draw = Body_Draw;
+        }
+        return &player->actor;
+    }
+    friend = Link_GetFriend(peer);
+    return ((friend != NULL) && (Vest_GetBody(&friend->actor) != NULL)) ? &friend->actor : NULL;
+}
+
+void Vest_OnLink(s32 peer) {
+    if (!ClearPieces(peer)) {
+        return;
+    }
+    sIsTheirsDead[peer] = false;
     sIsTheirsGone[peer] = true;
     sTheirFrames[peer] = 0;
+    ForgetBody(peer);
+}
+
+// Someone in pieces doesn't move at all. As soon as he does, he came back, also if we never noticed that he was away: on a
+// slow connection the area can be loaded again before that is known.
+#define STILL_TICKS 12
+#define GONE_TICKS 300 // Never longer than this
+
+static struct {
+    Vec3f pos;
+    Vec3s joints[PLAYER_LIMB_MAX];
+    u32 frame;
+    s16 still;
+    s16 ticks;
+} sTheirBody[LINK_PEERS];
+
+static void ForgetBody(s32 peer) {
+    bzero(&sTheirBody[peer], sizeof(sTheirBody[peer]));
+}
+
+static s32 HasMoved(Player* player, Vec3f* pos, Vec3s* joints) {
+    s32 i;
+
+    if (Math_Vec3f_DistXYZ(&player->actor.world.pos, pos) > 8.0f) {
+        return true;
+    }
+    // The first one is a place.
+    for (i = 1; i < PLAYER_LIMB_MAX; i++) {
+        Vec3s* joint = &player->skelAnime.jointTable[i];
+
+        if ((ABS_ALT((s16)(joint->x - joints[i].x)) > 0x80) || (ABS_ALT((s16)(joint->y - joints[i].y)) > 0x80) ||
+            (ABS_ALT((s16)(joint->z - joints[i].z)) > 0x80)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static s32 IsBack(PlayState* play, Player* player) {
+    s32 peer = gLinkPeer;
+    s32 i;
+
+    if ((player->skelAnime.jointTable == NULL) || (sTheirBody[peer].frame == play->gameplayFrames)) {
+        return false;
+    }
+    sTheirBody[peer].frame = play->gameplayFrames;
+    if (++sTheirBody[peer].ticks > GONE_TICKS) {
+        return true;
+    }
+    if (!HasMoved(player, &sTheirBody[peer].pos, sTheirBody[peer].joints)) {
+        sTheirBody[peer].still++;
+        return false;
+    }
+    if (sTheirBody[peer].still >= STILL_TICKS) {
+        return true;
+    }
+    // The explosion is known a little earlier than how he stood there.
+    sTheirBody[peer].still = 0;
+    sTheirBody[peer].pos = player->actor.world.pos;
+    for (i = 0; i < PLAYER_LIMB_MAX; i++) {
+        sTheirBody[peer].joints[i] = player->skelAnime.jointTable[i];
+    }
+    return false;
 }
 
 // Returns whether he was drawn.
@@ -196,15 +370,30 @@ s32 Vest_DrawFriend(Actor* friend, PlayState* play, ActorFunc draw) {
     s32 i;
 
     if (!sIsTheirsGone[gLinkPeer]) {
+        if (!(player->stateFlags1 & PLAYER_STATE1_DEAD)) {
+            sIsTheirsDead[gLinkPeer] = false;
+            return false;
+        }
+        if (!sIsTheirsDead[gLinkPeer]) {
+            if (!ClearPieces(gLinkPeer)) {
+                return false;
+            }
+            InitBody(sTheirPieces[gLinkPeer], player, draw);
+            sIsTheirsDead[gLinkPeer] = true;
+            data = sTheirPieces[gLinkPeer];
+        }
+        data->originalDraw = draw;
+        UpdateBody(play, data);
+        Dismember_Draw(friend, play, data);
+        return true;
+    }
+    if (IsBack(play, player)) {
+        Vest_ForgetFriend(gLinkPeer);
         return false;
     }
     if (sTheirFrames[gLinkPeer] == 0) {
         sTheirFrames[gLinkPeer] = 1;
-        data->defeated = true;
-        data->state = NPC_STATE_DYING;
-        data->canBleed = true;
-        data->dimRadius = 18;
-        data->dimHeight = 44;
+        InitBody(data, player, draw);
         data->severRequest = SEVER_ALL;
     }
     data->skelAnime = &player->skelAnime;

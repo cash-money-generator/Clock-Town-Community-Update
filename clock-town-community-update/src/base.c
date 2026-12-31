@@ -1,6 +1,8 @@
 #include "flesh.h"
 #include "link.h"
 #include "base.h"
+#include "brawl.h"
+#include "emotes.h"
 #include "lens.h"
 #include "sneakers.h"
 #include "tracks.h"
@@ -109,6 +111,9 @@ void DrawWithOwnModel(Actor* actor, PlayState* play, ActorFunc draw) {
                        ? play->objectCtx.slots[actor->objectSlot].segment
                        : NULL;
 
+    if ((actor->id == ACTOR_PLAYER) && (actor != &GET_PLAYER(play)->actor)) {
+        object = NULL; // Another player, whose own model is already selected
+    }
     if (object != NULL) {
         OPEN_DISPS(play->state.gfxCtx);
         gSPSegment(POLY_OPA_DISP++, 0x06, object);
@@ -343,6 +348,7 @@ RECOMP_HOOK("Actor_UpdateAll") void AttackNpcs_PreUpdateAll(PlayState* play, Act
     sUpdatePlay = play;
     sSettingTime++;
     DebugMenu_PreUpdate(play);
+    Emotes_PreUpdate(play);
     GunWheel_SeeInput(play);
     SkipDekuIntro_Update(play);
     Respawn_PreUpdate(play);
@@ -361,6 +367,8 @@ RECOMP_HOOK("Actor_UpdateAll") void AttackNpcs_PreUpdateAll(PlayState* play, Act
     Feral_PreUpdate(play);
     Vehicle_PreUpdate(play);
     GunWheel_TakeInput(play);
+    Izuna_PreUpdate();
+    Brawl_PreUpdate(play); // Last, with what the others left
 }
 
 static PlayState* sDrawPlay;
@@ -740,7 +748,7 @@ static void DamageNpc(PlayState* play, Player* player, Actor* actor, Collider* h
 
     if (data->state == NPC_STATE_DOWNED) {
         // Still the hit that brought them down
-        if ((sHitFrame - data->lastHitFrame) < INVINCIBILITY_FRAMES) {
+        if (((sHitFrame - data->lastHitFrame) < INVINCIBILITY_FRAMES) && !Brawl_IsHeavy(actor)) {
             return;
         }
         data->lastHitFrame = sHitFrame;
@@ -752,11 +760,16 @@ static void DamageNpc(PlayState* play, Player* player, Actor* actor, Collider* h
             SliceNpc(play, player, actor, data, &hitPos);
         } else if (isCleave) {
             CleaveNpc(play, player, actor, data, &hitPos);
-        } else if (!Execution_TryStart(play, player, actor, elem->acHit)) {
+        } else if (!Execution_TryStart(play, player, actor, elem->acHit) && !Izuna_TryStart(play, player, actor, elem->acHit)) {
             if (data->canBleed) {
                 Blood_SpawnHit(play, &hitPos);
             }
-            Reactions_Die(play, player, actor, dmgFlags);
+            if (Brawl_IsHeavy(actor)) {
+                Reactions_DieAs(play, player, actor, DEATH_BLOWN_AWAY);
+                Brawl_Throw(player, actor);
+            } else {
+                Reactions_Die(play, player, actor, dmgFlags);
+            }
         }
         return;
     }
@@ -771,7 +784,7 @@ static void DamageNpc(PlayState* play, Player* player, Actor* actor, Collider* h
     }
 
     // A single swing overlaps its target for several frames.
-    if (data->wasHit && ((sHitFrame - data->lastHitFrame) < INVINCIBILITY_FRAMES)) {
+    if (data->wasHit && ((sHitFrame - data->lastHitFrame) < INVINCIBILITY_FRAMES) && !Brawl_IsNewHit(actor)) {
         return;
     }
 
@@ -805,6 +818,9 @@ static void DamageNpc(PlayState* play, Player* player, Actor* actor, Collider* h
     } else if (dmgFlags & DMG_FIRE_ARROW) {
         // Fire always kills, but only after a while.
         Reactions_Ignite(play, actor, canDefeat);
+    } else if (isFatal && Brawl_IsHeavy(actor)) {
+        Reactions_DieAs(play, player, actor, DEATH_BLOWN_AWAY);
+        Brawl_Throw(player, actor);
     } else if (isFatal && isSlice) {
         SliceNpc(play, player, actor, data, &hitPos);
     } else if (isFatal && isCleave) {
@@ -950,6 +966,7 @@ RECOMP_HOOK_RETURN("CollisionCheck_AT") void AttackNpcs_PostHitDetection(void) {
         return;
     }
 
+    Brawl_ProcessHits(play, player);
     Army_ProcessHits(play);
     Pvp_ProcessHits(play);
 

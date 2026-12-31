@@ -2,9 +2,9 @@
 
 Mods for [Zelda 64: Recompiled](https://github.com/Zelda64Recomp/Zelda64Recomp) (Majora's Mask), version 1.2.2 or newer:
 
-- **Clock Town Community Update** 2.22.0 changes what you can do with the townspeople.
-- **Multiplayer** 0.12.0 lets you play with a friend over the network, or with up to three. It works with or without the first one.
-- **Keys and Mouse** 2.2.1 is optional. It moves the camera with the mouse and gives everything a key of your own.
+- **Clock Town Community Update** 2.27.0 changes what you can do with the townspeople.
+- **Multiplayer** 0.13.1 lets you play with a friend over the network, or with up to three. It works with or without the first one.
+- **Keys and Mouse** 2.3.0 is optional. It moves the camera with the mouse and gives everything a key of your own.
 
 ## Install
 
@@ -28,4 +28,4 @@ Hold L and press R for the menu. The host chooses Host and sends the code to the
 
 ## Build
 
-Put `clock-town-community-update` in the [recompiled mod template](https://github.com/Zelda64Recomp/MMRecompModTemplate), with its `mm-decomp` and headers, and follow the steps there. The other two mods are built the same way. Their `native` folders are C libraries without dependencies, built with clang.
+Put `clock-town-community-update` in the [recompiled mod template](https://github.com/Zelda64Recomp/MMRecompModTemplate), with its `mm-decomp` and headers, and follow the steps there. Add `-fno-jump-tables` to the compiler flags, because the game does not recognize every jump table and then stops. The other two mods are built the same way. Their `native` folders are C libraries without dependencies, built with clang.

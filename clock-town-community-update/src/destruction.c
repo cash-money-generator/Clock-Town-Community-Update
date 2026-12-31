@@ -23,7 +23,7 @@
 #define RINGS 5
 #define CRATER_VERTS (1 + (SPOKES * RINGS))
 #define CRATER_SCALE 16.0f
-#define MAX_DEBRIS 140
+#define MAX_DEBRIS 260
 #define MAX_BLASTS 12
 
 // What the Destruction option changes
@@ -36,8 +36,8 @@ typedef struct {
 
 static DestructionLevel sLevels[] = {
     { 0, 0, 0, 0.0f }, // Off
-    { 2, 6, 40, 0.5f },
-    { 5, 14, 80, 0.8f },
+    { 2, 6, 70, 0.5f },
+    { 5, 14, 150, 0.8f },
     { MAX_HOLE_GROUPS, MAX_CRATERS, MAX_DEBRIS, 1.3f },
 };
 static DestructionLevel* sLevel = &sLevels[2];
@@ -53,6 +53,8 @@ typedef enum {
     MATERIAL_METAL,
     MATERIAL_THATCH,
     MATERIAL_BANNER,
+    MATERIAL_GLASS,
+    MATERIAL_PORCELAIN,
 } Material;
 
 typedef struct {
@@ -66,6 +68,8 @@ typedef enum {
     DEBRIS_ROCK,
     DEBRIS_PLANK,
     DEBRIS_SHRED,
+    DEBRIS_SHARD, // Of bottles and dishes. Only small things break into these.
+    DEBRIS_SHAPES,
 } DebrisShape;
 
 static MaterialInfo sMaterials[] = {
@@ -79,6 +83,8 @@ static MaterialInfo sMaterials[] = {
     { { 190, 60, 50 }, { 90, 86, 84 }, DEBRIS_PLANK, NA_SE_EV_BOX_BREAK },
     { { 178, 146, 84 }, { 100, 66, 38 }, DEBRIS_PLANK, NA_SE_EV_WOODBOX_BREAK },
     { { 196, 104, 104 }, { 178, 186, 178 }, DEBRIS_SHRED, NA_SE_EV_WOODPLATE_BROKEN },
+    { { 205, 220, 225 }, { 150, 165, 175 }, DEBRIS_ROCK, NA_SE_EV_GLASSBROKEN_IMPACT },
+    { { 225, 215, 220 }, { 170, 150, 165 }, DEBRIS_ROCK, NA_SE_EV_POT_BROKEN },
 };
 
 // Things that are a part of the town itself
@@ -89,6 +95,7 @@ typedef enum {
     PIECE_ROPE,  // Mostly air, so only explosions
     PIECE_POST,  // Solid too, and its bottom part stays
     PIECE_TIED,  // Can't be hit, but falls down with the rest
+    PIECE_SMALL, // Something on a shelf or on the floor of a house, see small_props.h
     PIECE_TOWER, // Not a part of the area, but actors. How high it is depends on the day.
 } PieceType;
 
@@ -102,9 +109,17 @@ typedef struct {
     s16 scene;
     u8 material;
     u8 health;
-    u8 first;
     u8 count;
+    s16 first;
 } Breakable;
+
+// Goes with the last ones of the list
+typedef struct {
+    s8 room;
+    s16 first;
+    u8 count; // Of its parts
+    Color_RGB8 color;
+} SmallProp;
 
 #define TOWER_PIECE 69
 #define TOWER 29
@@ -183,40 +198,51 @@ static Piece sPieces[] = {
     { { -1220, 24, -157 }, { -1207, 56, -144 }, PIECE_LOOSE },
     { { -1199, 20, -157 }, { -1186, 52, -145 }, PIECE_LOOSE },
     { { -358, 0, 92 }, { -222, 320, 228 }, PIECE_TOWER },
+#define SMALL_PIECES
+#include "small_props.h"
+#undef SMALL_PIECES
 };
 
 static Breakable sBreakables[] = {
-    { SCENE_CLOCKTOWER, MATERIAL_THATCH, 14, 0, 5 }, // stall1
-    { SCENE_CLOCKTOWER, MATERIAL_THATCH, 14, 5, 3 }, // stall2
-    { SCENE_CLOCKTOWER, MATERIAL_THATCH, 14, 8, 3 }, // stall3
-    { SCENE_CLOCKTOWER, MATERIAL_WOOD, 5, 11, 3 }, // bench1
-    { SCENE_CLOCKTOWER, MATERIAL_CLOTH, 2, 14, 1 }, // bunting
-    { SCENE_TOWN, MATERIAL_WOOD, 5, 15, 3 }, // bench2
-    { SCENE_TOWN, MATERIAL_WOOD, 5, 18, 3 }, // bench3
-    { SCENE_TOWN, MATERIAL_WOOD, 6, 21, 1 }, // trellis1
-    { SCENE_TOWN, MATERIAL_WOOD, 6, 22, 1 }, // trellis2
-    { SCENE_TOWN, MATERIAL_WOOD, 3, 23, 1 }, // target1
-    { SCENE_TOWN, MATERIAL_WOOD, 3, 24, 1 }, // target2
-    { SCENE_TOWN, MATERIAL_CLOTH, 2, 25, 1 }, // banner1
-    { SCENE_TOWN, MATERIAL_CLOTH, 2, 26, 1 }, // banner2
-    { SCENE_TOWN, MATERIAL_CLAY, 6, 27, 5 }, // pot
-    { SCENE_TOWN, MATERIAL_CLAY, 6, 32, 4 }, // pot2
-    { SCENE_TOWN, MATERIAL_WOOD, 3, 36, 1 }, // round
-    { SCENE_BACKTOWN, MATERIAL_WOOD, 10, 37, 1 }, // pillar1
-    { SCENE_BACKTOWN, MATERIAL_WOOD, 8, 38, 1 }, // pillar2
-    { SCENE_BACKTOWN, MATERIAL_WOOD, 9, 39, 1 }, // pillar3
-    { SCENE_BACKTOWN, MATERIAL_WOOD, 22, 40, 2 }, // playground
-    { SCENE_ICHIBA, MATERIAL_WOOD, 5, 42, 3 }, // bench4
-    { SCENE_ICHIBA, MATERIAL_WOOD, 3, 45, 1 }, // sign1
-    { SCENE_ICHIBA, MATERIAL_WOOD, 3, 46, 1 }, // sign2
-    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 47, 4 }, // flowers1
-    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 51, 3 }, // flowers2
-    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 54, 3 }, // flowers3
-    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 57, 6 }, // flowers4
-    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 63, 3 }, // flowers5
-    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 66, 3 }, // flowers6
-    { SCENE_CLOCKTOWER, MATERIAL_WOOD, 60, 69, 1 }, // tower
+    { SCENE_CLOCKTOWER, MATERIAL_THATCH, 14, 5, 0 }, // stall1
+    { SCENE_CLOCKTOWER, MATERIAL_THATCH, 14, 3, 5 }, // stall2
+    { SCENE_CLOCKTOWER, MATERIAL_THATCH, 14, 3, 8 }, // stall3
+    { SCENE_CLOCKTOWER, MATERIAL_WOOD, 5, 3, 11 }, // bench1
+    { SCENE_CLOCKTOWER, MATERIAL_CLOTH, 2, 1, 14 }, // bunting
+    { SCENE_TOWN, MATERIAL_WOOD, 5, 3, 15 }, // bench2
+    { SCENE_TOWN, MATERIAL_WOOD, 5, 3, 18 }, // bench3
+    { SCENE_TOWN, MATERIAL_WOOD, 6, 1, 21 }, // trellis1
+    { SCENE_TOWN, MATERIAL_WOOD, 6, 1, 22 }, // trellis2
+    { SCENE_TOWN, MATERIAL_WOOD, 3, 1, 23 }, // target1
+    { SCENE_TOWN, MATERIAL_WOOD, 3, 1, 24 }, // target2
+    { SCENE_TOWN, MATERIAL_CLOTH, 2, 1, 25 }, // banner1
+    { SCENE_TOWN, MATERIAL_CLOTH, 2, 1, 26 }, // banner2
+    { SCENE_TOWN, MATERIAL_CLAY, 6, 5, 27 }, // pot
+    { SCENE_TOWN, MATERIAL_CLAY, 6, 4, 32 }, // pot2
+    { SCENE_TOWN, MATERIAL_WOOD, 3, 1, 36 }, // round
+    { SCENE_BACKTOWN, MATERIAL_WOOD, 10, 1, 37 }, // pillar1
+    { SCENE_BACKTOWN, MATERIAL_WOOD, 8, 1, 38 }, // pillar2
+    { SCENE_BACKTOWN, MATERIAL_WOOD, 9, 1, 39 }, // pillar3
+    { SCENE_BACKTOWN, MATERIAL_WOOD, 22, 2, 40 }, // playground
+    { SCENE_ICHIBA, MATERIAL_WOOD, 5, 3, 42 }, // bench4
+    { SCENE_ICHIBA, MATERIAL_WOOD, 3, 1, 45 }, // sign1
+    { SCENE_ICHIBA, MATERIAL_WOOD, 3, 1, 46 }, // sign2
+    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 4, 47 }, // flowers1
+    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 3, 51 }, // flowers2
+    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 3, 54 }, // flowers3
+    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 6, 57 }, // flowers4
+    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 3, 63 }, // flowers5
+    { SCENE_ICHIBA, MATERIAL_PLANT, 1, 3, 66 }, // flowers6
+    { SCENE_CLOCKTOWER, MATERIAL_WOOD, 60, 1, 69 }, // tower
+#define SMALL_BREAKABLES
+#include "small_props.h"
+#undef SMALL_BREAKABLES
 };
+
+#define SMALL_INFO
+#include "small_props.h"
+#undef SMALL_INFO
+#define FIRST_SMALL ((s32)ARRAY_COUNT(sBreakables) - SMALL_PROPS)
 
 typedef struct {
     f32 damage;
@@ -337,7 +363,8 @@ typedef struct {
     f32 radius;
     Vec3f pos;
     Vtx vtx[CRATER_VERTS];
-    Gfx dl[1 + (SPOKES / 2) + ((RINGS - 1) * (1 + SPOKES)) + 1];
+    Vtx deep[2][CRATER_VERTS]; // As seen from where the camera is. One is still being drawn while the other one changes.
+    Gfx dl[2][1 + (SPOKES / 2) + ((RINGS - 1) * (1 + SPOKES)) + 1];
 } Crater;
 
 static Crater sCraters[MAX_CRATERS];
@@ -355,6 +382,7 @@ typedef struct {
     s16 life; // 0 if it isn't used
     u8 isResting;
     u8 isChip; // Too small and too short to bump into anything
+    u8 gloss;  // How much it glints
 } Debris;
 
 static Debris sDebris[MAX_DEBRIS];
@@ -578,14 +606,16 @@ static void OnPlane(Vec3f* dest, Vec3f* pos, Vec3f* side, Vec3f* up, f32 x, f32 
 
 // Debris
 
-static void AddDebris(Vec3f* pos, Vec3f* velocity, s32 material, f32 size, s32 life, s32 isChip) {
+static const Color_RGB8* sTint; // Instead of the colors of the material
+
+static Debris* AddDebris(Vec3f* pos, Vec3f* velocity, s32 material, f32 size, s32 life, s32 isChip) {
     MaterialInfo* info = &sMaterials[material];
     Debris* debris;
-    Color_RGB8* color = (Rand_ZeroOne() < 0.6f) ? &info->light : &info->dark;
+    const Color_RGB8* color = (sTint != NULL) ? sTint : (Rand_ZeroOne() < 0.6f) ? &info->light : &info->dark;
     f32 light = RandRange(0.75f, 1.05f);
 
     if (sLevel->debris == 0) {
-        return;
+        return NULL;
     }
     debris = &sDebris[sNextDebris % sLevel->debris];
     sNextDebris = (sNextDebris + 1) % sLevel->debris;
@@ -614,6 +644,8 @@ static void AddDebris(Vec3f* pos, Vec3f* velocity, s32 material, f32 size, s32 l
     debris->life = life;
     debris->isResting = false;
     debris->isChip = isChip;
+    debris->gloss = 0;
+    return debris;
 }
 
 static void Dust(PlayState* play, Vec3f* pos, s32 scale, s32 life) {
@@ -623,6 +655,17 @@ static void Dust(PlayState* play, Vec3f* pos, s32 scale, s32 life) {
     velocity.x = Rand_CenteredFloat(3.0f);
     velocity.z = Rand_CenteredFloat(3.0f);
     func_800B1210(play, pos, &velocity, &accel, scale, life);
+}
+
+// Broken glass on the floor. Not all of them, or it would be a lot of noise.
+static void Tinkle(PlayState* play, Debris* debris, f32 speed) {
+    static u32 sLast;
+
+    if ((debris->gloss == 0) || (speed < 3.0f) || ((play->gameplayFrames - sLast) < 3)) {
+        return;
+    }
+    sLast = play->gameplayFrames;
+    SoundSource_PlaySfxAtFixedWorldPos(play, &debris->pos, 20, NA_SE_EV_GLASSBROKEN_BOUND);
 }
 
 static void UpdateDebris(PlayState* play) {
@@ -675,6 +718,7 @@ static void UpdateDebris(PlayState* play) {
         debris->pos.y = hit.y + n.y;
         debris->pos.z = hit.z + n.z;
         debris->checkedPos = debris->pos;
+        Tinkle(play, debris, -dot);
         debris->spin.x = debris->spin.x * 0.6f;
         debris->spin.y = debris->spin.y * 0.6f;
         if ((n.y > 0.6f) && ((SQ(debris->velocity.x) + SQ(debris->velocity.y) + SQ(debris->velocity.z)) < 6.0f)) {
@@ -897,28 +941,83 @@ void Destruction_BulletHit(PlayState* play, Vec3f* pos, Vec3f* dir, CollisionPol
 
 // Craters
 
-#define SOOT_AROUND 2
 
 static void MakeCraterDL(Crater* crater) {
-    Gfx* gfx = crater->dl;
+    s32 side;
     s32 ring;
     s32 i;
 
-    // The first ring with the middle, two triangles at a time
-    gSPVertex(gfx++, crater->vtx, 1 + SPOKES, 0);
-    for (i = 0; i < SPOKES; i += 2) {
-        gSP2Triangles(gfx++, 0, 1 + i, 2 + i, 0, 0, 2 + i, 1 + ((i + 2) % SPOKES), 0);
-    }
-    for (ring = 0; ring < (RINGS - 1); ring++) {
-        gSPVertex(gfx++, &crater->vtx[1 + (ring * SPOKES)], SPOKES * 2, 0);
-        for (i = 0; i < SPOKES; i++) {
-            s32 next = (i + 1) % SPOKES;
+    for (side = 0; side < 2; side++) {
+        Gfx* gfx = crater->dl[side];
 
-            gSP2Triangles(gfx++, i, i + SPOKES, next + SPOKES, 0, i, next + SPOKES, next, 0);
+        // The first ring with the middle, two triangles at a time
+        gSPVertex(gfx++, crater->deep[side], 1 + SPOKES, 0);
+        for (i = 0; i < SPOKES; i += 2) {
+            gSP2Triangles(gfx++, 0, 1 + i, 2 + i, 0, 0, 2 + i, 1 + ((i + 2) % SPOKES), 0);
+        }
+        for (ring = 0; ring < (RINGS - 1); ring++) {
+            gSPVertex(gfx++, &crater->deep[side][1 + (ring * SPOKES)], SPOKES * 2, 0);
+            for (i = 0; i < SPOKES; i++) {
+                s32 next = (i + 1) % SPOKES;
+
+                gSP2Triangles(gfx++, i, i + SPOKES, next + SPOKES, 0, i, next + SPOKES, next, 0);
+            }
+        }
+        gSPEndDisplayList(gfx++);
+    }
+    crater->hasDL = true;
+}
+
+// Like the bottom of a bullet hole, the middle of a crater moves along with the camera. That makes it look as deep as it
+// would really be, while the ground below it is still flat.
+static void DeepenCrater(PlayState* play, Crater* crater, s32 side) {
+    static const f32 sDepth[] = { 0.5f, 0.42f, 0.17f }; // The middle and the first two rings, compared to the radius
+    Vtx* a = &crater->vtx[1 + SPOKES];
+    Vtx* b = &crater->vtx[1 + SPOKES + (SPOKES / 3)];
+    Vtx* c = &crater->vtx[1 + SPOKES + ((SPOKES * 2) / 3)];
+    Vec3f ab = { b->v.ob[0] - a->v.ob[0], b->v.ob[1] - a->v.ob[1], b->v.ob[2] - a->v.ob[2] };
+    Vec3f ac = { c->v.ob[0] - a->v.ob[0], c->v.ob[1] - a->v.ob[1], c->v.ob[2] - a->v.ob[2] };
+    Vec3f normal;
+    Vec3f to;
+    f32 height;
+    f32 length;
+    s32 i;
+    s32 k;
+
+    for (i = 0; i < CRATER_VERTS; i++) {
+        crater->deep[side][i] = crater->vtx[i];
+    }
+    if (crater->vtx[0].v.cn[3] != 255) {
+        return; // Only soot
+    }
+    Math3D_Vec3f_Cross(&ab, &ac, &normal);
+    length = sqrtf(SQ(normal.x) + SQ(normal.y) + SQ(normal.z));
+    if (length < 1.0f) {
+        return;
+    }
+    Math_Vec3f_Scale(&normal, 1.0f / length);
+    Math_Vec3f_Diff(&play->view.eye, &crater->pos, &to);
+    height = (to.x * normal.x) + (to.y * normal.y) + (to.z * normal.z);
+    if (fabsf(height) < 1.0f) {
+        return;
+    }
+    to.x -= normal.x * height;
+    to.y -= normal.y * height;
+    to.z -= normal.z * height;
+    height = fabsf(height);
+    length = sqrtf(SQ(to.x) + SQ(to.y) + SQ(to.z));
+    for (i = 0; i < (1 + (SPOKES * 2)); i++) {
+        f32 depth = crater->radius * sDepth[(i == 0) ? 0 : (i <= SPOKES) ? 1 : 2];
+        f32 shift = depth / (height + depth);
+
+        // Never past the rim
+        if ((length * shift) > (depth * 0.7f)) {
+            shift = (depth * 0.7f) / length;
+        }
+        for (k = 0; k < 3; k++) {
+            crater->deep[side][i].v.ob[k] += (s16)((&to.x)[k] * shift * CRATER_SCALE);
         }
     }
-    gSPEndDisplayList(gfx++);
-    crater->hasDL = true;
 }
 
 static Crater* GetCrater(PlayState* play, Vec3f* pos, f32* radius) {
@@ -939,10 +1038,7 @@ static Crater* GetCrater(PlayState* play, Vec3f* pos, f32* radius) {
 }
 
 // Not a real hole: a ring of broken ground with a dark middle. It follows the shape of the ground, and stops at walls.
-// Soot can also lie around a real hole, with nothing in the middle and long points away from it.
 static void AddCrater(PlayState* play, Vec3f* pos, CollisionPoly* poly, s32 material, f32 radius, s32 isScorch) {
-    static f32 sSootRadius[RINGS] = { 0.4f, 0.72f, 0.88f, 1.2f, 1.75f };
-    static u8 sSootAlpha[RINGS] = { 0, 0, 215, 120, 0 };
     static f32 sRadius[RINGS] = { 0.36f, 0.66f, 0.86f, 1.12f, 1.9f };
     static f32 sHeight[RINGS] = { 0.2f, 0.9f, 1.0f, 0.3f, 0.2f }; // The third one is the rim.
     static Color_RGB8 sBlack = { 16, 13, 11 };
@@ -973,7 +1069,7 @@ static void AddCrater(PlayState* play, Vec3f* pos, CollisionPoly* poly, s32 mate
 
         OnPlane(&center, pos, &normal, &side, 0.3f, 0.0f);
         SetVtx(&crater->vtx[0], &center, pos, CRATER_SCALE, isScorch ? &sBlack : &info->dark, isScorch ? 0.8f : 0.13f,
-               (isScorch == SOOT_AROUND) ? 0 : isScorch ? 215 : 255);
+               isScorch ? 215 : 255);
     }
 
     for (spoke = 0; spoke < SPOKES; spoke++) {
@@ -996,9 +1092,7 @@ static void AddCrater(PlayState* play, Vec3f* pos, CollisionPoly* poly, s32 mate
             limit = MAX(Math_Vec3f_DistXYZ(&above, &hit) - 1.0f, 1.0f);
         }
         for (ring = 0; ring < RINGS; ring++) {
-            f32 dist = (isScorch == SOOT_AROUND)
-                           ? MIN(radius * sSootRadius[ring] * ((ring == 4) ? ((spoke & 1) ? 0.85f : 1.25f) * stretch : 1.0f), limit)
-                           : MIN(radius * sRadius[ring] * stretch * RandRange(0.92f, 1.08f), limit);
+            f32 dist = MIN(radius * sRadius[ring] * stretch * RandRange(0.92f, 1.08f), limit);
             f32 height = sHeight[ring];
             Vec3f flat;
             Vec3f from;
@@ -1007,6 +1101,7 @@ static void AddCrater(PlayState* play, Vec3f* pos, CollisionPoly* poly, s32 mate
             Color_RGB8* color;
             f32 shade;
             s32 alpha = 255;
+            s32 isThere = true;
 
             OnPlane(&flat, pos, &side, &up, cos * dist, sin * dist);
             from.x = flat.x + (normal.x * 22.0f);
@@ -1015,14 +1110,14 @@ static void AddCrater(PlayState* play, Vec3f* pos, CollisionPoly* poly, s32 mate
             to.x = flat.x - (normal.x * 22.0f);
             to.y = flat.y - (normal.y * 22.0f);
             to.z = flat.z - (normal.z * 22.0f);
-            if ((isScorch == SOOT_AROUND) && (ring < 3)) {
-                last = flat; // Not down into the hole
-            } else if (Surface_LineTest(play, &from, &to, &hit, &hitPoly, &bgId, false, &isDrawn) && isDrawn &&
-                (bgId == BGCHECK_SCENE)) {
+            if (Surface_LineTest(play, &from, &to, &hit, &hitPoly, &bgId, false, &isDrawn) && isDrawn &&
+                (bgId == BGCHECK_SCENE) && (Math_Vec3f_DistXYZ(&flat, &hit) < 30.0f)) {
+                // Where nothing is drawn, it finds what is behind that, which can be on the other side of the area.
                 last = hit;
             } else {
                 // Over an edge: stays where the ground ended
                 limit = MIN(limit, dist);
+                isThere = false;
             }
             if (isScorch) {
                 static u8 sAlpha[RINGS] = { 205, 170, 125, 70, 0 };
@@ -1030,7 +1125,10 @@ static void AddCrater(PlayState* play, Vec3f* pos, CollisionPoly* poly, s32 mate
                 height = 0.3f;
                 color = &sBlack;
                 shade = 1.0f;
-                alpha = (isScorch == SOOT_AROUND) ? sSootAlpha[ring] : sAlpha[ring];
+                alpha = sAlpha[ring];
+                if (!isThere) {
+                    alpha = 0; // Nothing to be black
+                }
             } else if (ring == 0) {
                 color = &info->dark;
                 shade = RandRange(0.16f, 0.3f);
@@ -1058,6 +1156,120 @@ static void AddCrater(PlayState* play, Vec3f* pos, CollisionPoly* poly, s32 mate
             SetVtx(&crater->vtx[1 + (ring * SPOKES) + spoke], &point, pos, CRATER_SCALE, color, shade, alpha);
         }
     }
+    if (!crater->hasDL) {
+        MakeCraterDL(crater);
+    }
+}
+
+// The surface next to a hole, if it's there. The result is how far it is from the flat plane through the middle.
+static s32 FindBeside(PlayState* play, Vec3f* pos, Vec3f* normal, Vec3f* side, Vec3f* up, f32 x, f32 y, Vec3f* hit,
+                      f32* height) {
+    CollisionPoly* poly;
+    Vec3f flat;
+    Vec3f from;
+    Vec3f to;
+    s32 isDrawn;
+    s32 bgId;
+
+    OnPlane(&flat, pos, side, up, x, y);
+    from.x = flat.x + (normal->x * 22.0f);
+    from.y = flat.y + (normal->y * 22.0f);
+    from.z = flat.z + (normal->z * 22.0f);
+    to.x = flat.x - (normal->x * 22.0f);
+    to.y = flat.y - (normal->y * 22.0f);
+    to.z = flat.z - (normal->z * 22.0f);
+    if (!Surface_LineTest(play, &from, &to, hit, &poly, &bgId, false, &isDrawn) || !isDrawn || (bgId != BGCHECK_SCENE)) {
+        return false;
+    }
+    *height = ((hit->x - flat.x) * normal->x) + ((hit->y - flat.y) * normal->y) + ((hit->z - flat.z) * normal->z);
+    return fabsf(*height) < 23.0f; // Where nothing is drawn, it finds what is far behind that.
+}
+
+static void ClearSpokes(Crater* crater, u8* isGone) {
+    s32 spoke;
+    s32 ring;
+
+    // Those next to it as well, or what is between them would hang over the hole.
+    for (spoke = 0; spoke < SPOKES; spoke++) {
+        if (isGone[spoke] || isGone[(spoke + 1) % SPOKES] || isGone[(spoke + SPOKES - 1) % SPOKES]) {
+            for (ring = 0; ring < RINGS; ring++) {
+                crater->vtx[1 + (ring * SPOKES) + spoke].v.cn[3] = 0;
+            }
+        }
+    }
+}
+
+// The black around a real hole, with long points away from it. A hole isn't round, so its edge is looked for.
+static void AddSoot(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 radius) {
+    static f32 sBeyond[RINGS] = { 0.0f, 0.0f, 0.0f, 0.32f, 0.85f }; // From the edge
+    static u8 sAlpha[RINGS] = { 0, 0, 215, 120, 0 };
+    static Color_RGB8 sBlack = { 16, 13, 11 };
+    Crater* crater;
+    Vec3f normal;
+    Vec3f side;
+    Vec3f up;
+    u8 isGone[SPOKES];
+    s32 spoke;
+    s32 ring;
+    s32 i;
+
+    if (sLevel->craters == 0) {
+        return;
+    }
+    crater = GetCrater(play, pos, &radius);
+    crater->scene = play->sceneId;
+    crater->time = Respawn_GetTime();
+    crater->pos = *pos;
+    crater->radius = radius;
+    crater->known = Link_GetKnown();
+    GetPlane(poly, &normal, &side, &up);
+    SetVtx(&crater->vtx[0], pos, pos, CRATER_SCALE, &sBlack, 1.0f, 0);
+
+    for (spoke = 0; spoke < SPOKES; spoke++) {
+        s16 angle = (spoke * (0x10000 / SPOKES)) + (s16)Rand_CenteredFloat(0x500);
+        f32 sin = Math_SinS(angle);
+        f32 cos = Math_CosS(angle);
+        f32 inside = radius * 0.6f;
+        f32 edge = radius * 1.3f;
+        Vec3f last = *pos;
+        Vec3f hit;
+        f32 height;
+        f32 slope;
+        s32 isThere = FindBeside(play, pos, &normal, &side, &up, cos * edge, sin * edge, &last, &height);
+
+        isGone[spoke] = !isThere;
+        if (isThere) {
+            slope = height / edge;
+            for (i = 0; i < 4; i++) {
+                f32 middle = (inside + edge) * 0.5f;
+
+                if (FindBeside(play, pos, &normal, &side, &up, cos * middle, sin * middle, &hit, &height) &&
+                    (fabsf(height - (slope * middle)) < 7.0f)) {
+                    edge = middle;
+                    last = hit;
+                } else {
+                    inside = middle;
+                }
+            }
+        }
+        for (ring = 0; ring < RINGS; ring++) {
+            f32 dist = edge + (radius * sBeyond[ring] * ((ring == 4) ? ((spoke & 1) ? 0.8f : 1.2f) * RandRange(0.8f, 1.2f) : 1.0f));
+            Vec3f point;
+
+            if (isThere && (ring > 2)) {
+                isThere = FindBeside(play, pos, &normal, &side, &up, cos * dist, sin * dist, &hit, &height);
+                if (isThere) {
+                    last = hit;
+                }
+            }
+            point.x = last.x + (normal.x * 0.3f);
+            point.y = last.y + (normal.y * 0.3f);
+            point.z = last.z + (normal.z * 0.3f);
+            SetVtx(&crater->vtx[1 + (ring * SPOKES) + spoke], &point, pos, CRATER_SCALE, &sBlack, 1.0f,
+                   isThere ? sAlpha[ring] : 0);
+        }
+    }
+    ClearSpokes(crater, isGone);
     if (!crater->hasDL) {
         MakeCraterDL(crater);
     }
@@ -1509,9 +1721,6 @@ static void RunSettles(PlayState* play) {
             }
         }
     }
-    if (settle->radius < EVERYWHERE) {
-        Carve_BeginNear(play, &settle->pos, settle->radius + 60.0f);
-    }
     while (settle->next < (MAX_RUBBLE * CHUNKS)) {
         Rubble* rubble = &sRubble[settle->next / CHUNKS];
         s32 chunk = settle->next % CHUNKS;
@@ -1527,7 +1736,6 @@ static void RunSettles(PlayState* play) {
             break;
         }
     }
-    Carve_EndNear(play);
     if (settle->next >= (MAX_RUBBLE * CHUNKS)) {
         sSettleCount--;
         for (i = 0; i < sSettleCount; i++) {
@@ -1588,6 +1796,8 @@ static s32 sHasMtx;
 static Vec3f sMtxPos;
 static Breakable* sRemoving;
 
+static void* sRoomSegment;
+
 static void* GetSegmentPtr(PlayState* play, u32 addr) {
     u8* segment = NULL;
 
@@ -1608,6 +1818,22 @@ static s32 IsSolid(Piece* piece) {
     return (piece->type == PIECE_SOLID) || (piece->type == PIECE_POST);
 }
 
+// Bottles stand so close together that their boxes overlap.
+static s32 IsOfSmall(Vtx* vtx, s32 index) {
+    const SmallProp* prop = &sSmallProps[index - FIRST_SMALL];
+    s32 number = ((u8*)vtx - (u8*)sRoomSegment) / (s32)sizeof(Vtx);
+    s32 i;
+
+    for (i = 0; i < prop->count; i++) {
+        const u16* part = sSmallVertices[prop->first + i];
+
+        if ((number >= part[0]) && (number <= part[1])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static s32 IsTriangleGone(u32 corners) {
     Vtx* vtx[3];
     s32 i;
@@ -1618,6 +1844,9 @@ static s32 IsTriangleGone(u32 corners) {
     vtx[2] = sCache[(corners & 0xFF) / 2 % 32];
     if ((vtx[0] == NULL) || (vtx[1] == NULL) || (vtx[2] == NULL)) {
         return false;
+    }
+    if ((sRemoving - sBreakables) >= FIRST_SMALL && (sRemoving < &sBreakables[ARRAY_COUNT(sBreakables)])) {
+        return IsOfSmall(vtx[0], sRemoving - sBreakables);
     }
     for (i = 0; i < sRemoving->count; i++) {
         Piece* piece = &sPieces[sRemoving->first + i];
@@ -1741,11 +1970,14 @@ static void RemoveFromCollision(PlayState* play) {
         for (k = 0; k < sRemoving->count; k++) {
             Piece* piece = &sPieces[sRemoving->first + k];
 
-            if (!IsSolid(piece)) {
+            f32 margin = (piece->type == PIECE_SMALL) ? 3.0f : 11.0f;
+            f32 below = (piece->type == PIECE_SMALL) ? 3.0f : 600.0f;
+
+            if (!IsSolid(piece) && (piece->type != PIECE_SMALL)) {
                 continue;
             }
             for (n = 0; n < 3; n++) {
-                if (!IsInside(piece, vtx[n]->x, vtx[n]->y, vtx[n]->z, 11.0f, 600.0f)) {
+                if (!IsInside(piece, vtx[n]->x, vtx[n]->y, vtx[n]->z, margin, below)) {
                     break;
                 }
             }
@@ -1905,6 +2137,7 @@ static void RemoveFromArea(PlayState* play, Breakable* breakable) {
     }
     bzero(sCache, sizeof(sCache));
     sHasMtx = false;
+    sRoomSegment = play->roomCtx.curRoom.segment;
     if (shape->base.type == ROOM_SHAPE_TYPE_CULLABLE) {
         RoomShapeCullableEntry* entries = Lib_SegmentedToVirtual(shape->cullable.entries);
 
@@ -1984,6 +2217,122 @@ static void Shatter(PlayState* play, Vec3f* min, Vec3f* max, s32 material, Vec3f
     }
 }
 
+// Pieces in the color of what it was, and as large as its own sides: at first they still have its shape, and then it flies apart.
+static void ShatterSmall(PlayState* play, s32 index, Vec3f* from, f32 force) {
+    static u32 sFrame;
+    static s32 sSounds;
+    Breakable* breakable = &sBreakables[index];
+    Piece* piece = &sPieces[breakable->first];
+    const Color_RGB8* color = &sSmallProps[index - FIRST_SMALL].color;
+    s32 material = breakable->material;
+    s32 isGlass = material == MATERIAL_GLASS;
+    s32 isBrittle = isGlass || (material == MATERIAL_PORCELAIN);
+    f32 halfX = (piece->max.x - piece->min.x) * 0.5f;
+    f32 halfZ = (piece->max.z - piece->min.z) * 0.5f;
+    f32 height = piece->max.y - piece->min.y;
+    f32 width = halfX + halfZ;
+    f32 size = (width * 2.0f) + height;
+    f32 part = MIN(sLevel->count, 1.0f);
+    s32 count = CLAMP((s32)(size * 0.2f), 9, 22) * part;
+    Vec3f center;
+    Vec3f away;
+    f32 length;
+    s32 i;
+
+    // An explosion can break a whole shelf at once.
+    if (sFrame != play->gameplayFrames) {
+        sFrame = play->gameplayFrames;
+        sSounds = 0;
+    }
+    sSounds++;
+    if (sSounds > 4) {
+        count = MAX(count / 2, 4);
+    }
+
+    center.x = (piece->min.x + piece->max.x) * 0.5f;
+    center.y = (piece->min.y + piece->max.y) * 0.5f;
+    center.z = (piece->min.z + piece->max.z) * 0.5f;
+    // Mostly back to where the hit came from, because behind it there usually is a wall
+    away.x = from->x - center.x;
+    away.z = from->z - center.z;
+    length = MAX(sqrtf(SQ(away.x) + SQ(away.z)), 1.0f);
+    away.x /= length;
+    away.z /= length;
+    force = MIN(force, 14.0f);
+
+    for (i = 0; i < count; i++) {
+        s16 angle = (i * (0x10000 / MAX(count, 1)) * 3) + (s16)Rand_CenteredFloat(0x1800);
+        f32 up = Rand_ZeroOne();
+        f32 toUs = RandRange(0.5f, 4.5f);
+        f32 out = RandRange(1.0f, 4.0f) + (force * RandRange(0.1f, 0.4f));
+        Color_RGB8 shade = *color;
+        f32 light = RandRange(0.85f, 1.35f);
+        Vec3f pos;
+        Vec3f velocity;
+        Debris* debris;
+
+        shade.r = MIN(shade.r * light, 255.0f);
+        shade.g = MIN(shade.g * light, 255.0f);
+        shade.b = MIN(shade.b * light, 255.0f);
+        pos.x = center.x + (Math_SinS(angle) * halfX * 0.8f);
+        pos.y = piece->min.y + (height * up);
+        pos.z = center.z + (Math_CosS(angle) * halfZ * 0.8f);
+        velocity.x = (Math_SinS(angle) * out) + (away.x * toUs);
+        velocity.y = RandRange(0.5f, 3.5f) + (up * 3.0f) + (force * 0.25f);
+        velocity.z = (Math_CosS(angle) * out) + (away.z * toUs);
+        sTint = (Rand_ZeroOne() < 0.88f) ? &shade : NULL;
+        debris = AddDebris(&pos, &velocity, material, CLAMP(size * 0.05f, 2.5f, 9.0f), 500 + (s32)(Rand_ZeroOne() * 400.0f), false);
+        sTint = NULL;
+        if (debris == NULL) {
+            break;
+        }
+        if (isBrittle) {
+            debris->shape = DEBRIS_SHARD;
+            debris->gloss = isGlass ? 230 : 130;
+            debris->size.x = CLAMP(width * RandRange(0.2f, 0.42f), 1.8f, 11.0f);
+            debris->size.y = debris->size.x * 0.6f;
+            debris->size.z = CLAMP(height * RandRange(0.1f, 0.26f), 1.8f, 12.0f);
+            // Standing up, with its outside to the outside
+            debris->rot.x = 0x4000;
+            debris->rot.y = angle;
+            debris->spin.x = (s16)(((i & 1) ? 1 : -1) * RandRange(0x700, 0x1C00));
+        } else if (material == MATERIAL_WOOD) {
+            debris->size.z = CLAMP(MAX(MAX(halfX, halfZ) * 2.0f, height) * RandRange(0.15f, 0.36f), 3.0f, 17.0f);
+        }
+    }
+
+    // Splinters, which are gone in a moment
+    count = CLAMP((s32)(size * 0.16f), 8, 16) * part;
+    for (i = 0; (i < count) && (sSounds <= 6); i++) {
+        s16 angle = (s16)Rand_CenteredFloat(65000.0f);
+        f32 out = RandRange(2.0f, 7.0f + (force * 0.3f));
+        Vec3f pos = center;
+        Vec3f velocity = { (Math_SinS(angle) * out) + (away.x * 2.0f), RandRange(1.0f, 9.0f),
+                           (Math_CosS(angle) * out) + (away.z * 2.0f) };
+        Debris* debris;
+
+        pos.y += Rand_CenteredFloat(height * 0.8f);
+        debris = AddDebris(&pos, &velocity, material, RandRange(0.8f, 1.7f), 14 + (s32)(Rand_ZeroOne() * 12.0f), true);
+        if ((debris != NULL) && isBrittle) {
+            debris->shape = DEBRIS_SHARD;
+            debris->gloss = 255;
+        }
+    }
+
+    for (i = 0; (i < (isBrittle ? 1 : 3)) && (sSounds <= 4); i++) {
+        Vec3f pos = { center.x + Rand_CenteredFloat(width), center.y + Rand_CenteredFloat(height * 0.6f),
+                      center.z + Rand_CenteredFloat(width) };
+
+        Dust(play, &pos, isBrittle ? 70 : 130, isBrittle ? 8 : 14);
+    }
+    if (sSounds <= 3) {
+        SoundSource_PlaySfxAtFixedWorldPos(play, &center, 30, sMaterials[material].sfx);
+        if (material == MATERIAL_PORCELAIN) {
+            SoundSource_PlaySfxAtFixedWorldPos(play, &center, 30, NA_SE_EV_GLASSBROKEN_IMPACT);
+        }
+    }
+}
+
 static void Break(PlayState* play, s32 index, Vec3f* from, f32 force) {
     Breakable* breakable = &sBreakables[index];
     Vec3f center = { 0.0f, 0.0f, 0.0f };
@@ -2003,6 +2352,11 @@ static void Break(PlayState* play, s32 index, Vec3f* from, f32 force) {
         Link_Send(LINK_BREAK, words, 5);
     }
     Remove(play, index);
+    if (index >= FIRST_SMALL) {
+        RemoveMarks(play, &sPieces[breakable->first]);
+        ShatterSmall(play, index, from, force);
+        return;
+    }
     for (i = 0; i < breakable->count; i++) {
         Piece* piece = &sPieces[breakable->first + i];
         Vec3f min;
@@ -2057,11 +2411,15 @@ static void Break(PlayState* play, s32 index, Vec3f* from, f32 force) {
     }
 }
 
+static s32 IsInRoom(PlayState* play, s32 index) {
+    return (index < FIRST_SMALL) || (sSmallProps[index - FIRST_SMALL].room == play->roomCtx.curRoom.num);
+}
+
 static s32 IsHere(PlayState* play, s32 index) {
     if ((index == TOWER) && (sPieces[TOWER_PIECE].max.y <= sPieces[TOWER_PIECE].min.y)) {
         return false;
     }
-    return (sBreakables[index].scene == play->sceneId) && !sStates[index].isRemoved && !sStates[index].isBroken;
+    return (sBreakables[index].scene == play->sceneId) && IsInRoom(play, index) && !sStates[index].isRemoved && !sStates[index].isBroken;
 }
 
 static void Damage(PlayState* play, s32 index, f32 damage, Vec3f* pos, Vec3f* from, f32 force) {
@@ -2561,6 +2919,8 @@ static void DamageActor(PlayState* play, Actor* actor, f32 damage, Vec3f* from, 
 }
 
 // Where a line enters a box, or -1
+#define SHELF_DEPTH 24.0f
+
 static f32 HitBox(Vec3f* from, Vec3f* dir, Vec3f* min, Vec3f* max) {
     f32 near = 0.0f;
     f32 far = 100000.0f;
@@ -2614,12 +2974,15 @@ s32 Destruction_Trace(PlayState* play, Vec3f* from, Vec3f* dir, f32* dist, s32 i
                 if (isWall && (best < 0) && IsInside(piece, pos.x, pos.y, pos.z, 11.0f, 0.0f)) {
                     best = i;
                 }
-            } else if (piece->type == PIECE_LOOSE) {
+            } else if ((piece->type == PIECE_LOOSE) || (piece->type == PIECE_SMALL)) {
                 Vec3f min = { piece->min.x - 2.0f, piece->min.y, piece->min.z - 2.0f };
                 Vec3f max = { piece->max.x + 2.0f, piece->max.y, piece->max.z + 2.0f };
                 f32 hit = HitBox(from, dir, &min, &max);
 
-                if ((hit >= 0.0f) && (hit < bestDist)) {
+                // Shelves are flat for bullets, with everything on them behind that.
+                if ((hit >= 0.0f) &&
+                    ((hit < bestDist) ||
+                     (isWall && (best < 0) && (piece->type == PIECE_SMALL) && (hit < (*dist + SHELF_DEPTH))))) {
                     best = i;
                     bestDist = hit;
                 }
@@ -2784,6 +3147,56 @@ static void ScatterWall(PlayState* play, Vec3f* pos, Vec3f* normal, s32 material
 }
 
 // Marks can't stay where the wall was.
+static s32 IsAroundHole(const Crater* crater, Vec3f* pos, f32 radius) {
+    return (fabsf(crater->pos.x - pos->x) < (radius * 0.4f)) && (fabsf(crater->pos.z - pos->z) < (radius * 0.4f)) &&
+           (fabsf(crater->pos.y - pos->y) < 62.0f);
+}
+
+// The part of older craters and soot that would hang over a new hole
+void Destruction_ClearSoot(PlayState* play, Vec3f* pos, f32 radius) {
+    s32 i;
+    s32 k;
+
+    for (i = 0; i < MAX_CRATERS; i++) {
+        Crater* crater = &sCraters[i];
+        u8 isGone[SPOKES] = { 0 };
+
+        if ((crater->scene != play->sceneId) || IsAroundHole(crater, pos, radius) ||
+            (Math_Vec3f_DistXYZ(&crater->pos, pos) > (radius + (crater->radius * 2.4f)))) {
+            continue;
+        }
+        for (k = 0; k < CRATER_VERTS; k++) {
+            Vtx* vtx = &crater->vtx[k];
+            Vec3f at;
+
+            at.x = crater->pos.x + (vtx->v.ob[0] / CRATER_SCALE);
+            at.y = crater->pos.y + (vtx->v.ob[1] / CRATER_SCALE);
+            at.z = crater->pos.z + (vtx->v.ob[2] / CRATER_SCALE);
+            if (Math_Vec3f_DistXYZ(&at, pos) < radius) {
+                if (k == 0) {
+                    vtx->v.cn[3] = 0;
+                } else {
+                    isGone[(k - 1) % SPOKES] = true;
+                }
+            }
+        }
+        ClearSpokes(crater, isGone);
+    }
+}
+
+// The hole it was around got filled up again.
+void Destruction_DropSoot(s32 scene, Vec3f* pos, f32 radius) {
+    s32 i;
+
+    for (i = 0; i < MAX_CRATERS; i++) {
+        Crater* crater = &sCraters[i];
+
+        if ((crater->scene == scene) && IsAroundHole(crater, pos, radius)) {
+            crater->scene = -1;
+        }
+    }
+}
+
 static void RemoveMarksNear(PlayState* play, Vec3f* pos, f32 radius) {
     Piece piece;
 
@@ -2982,7 +3395,7 @@ static void DoStep(PlayState* play, Job* job) {
 
         case JOB_WALL_SOOT:
         case JOB_GROUND_SOOT:
-            AddCrater(play, &job->hole, &job->holePoly, job->holeMaterial, job->holeRadius, SOOT_AROUND);
+            AddSoot(play, &job->hole, &job->holePoly, job->holeRadius);
             break;
 
         case JOB_GROUND:
@@ -3046,6 +3459,48 @@ static void OnExplosion(PlayState* play, Vec3f* pos, s32 isBig) {
         at.y += 6.0f;
         AddDebris(&at, &velocity, sJob.material, RandRange(2.5f, isBig ? 9.0f : 6.5f), 110 + (s32)(Rand_ZeroOne() * 120.0f), false);
     }
+}
+
+// Someone hits the ground head first: a crater, but never a hole, because whoever did it lands in the same place. Returns
+// false if there is nothing to break here.
+s32 Destruction_Slam(PlayState* play, Vec3f* pos, f32 radius) {
+    static Job sJob;
+    WaterBox* waterBox;
+    f32 waterY;
+    s32 count;
+    s32 i;
+
+    if (!sIsReady || !Destruction_IsEnabled() || (sLevel->craters == 0)) {
+        return false;
+    }
+    bzero(&sJob, sizeof(sJob));
+    sJob.pos = *pos;
+    FindGround(play, &sJob);
+    if ((sJob.floorY <= BGCHECK_Y_MIN) || (fabsf(pos->y - sJob.floorY) > 30.0f) || (sJob.bgId != BGCHECK_SCENE) ||
+        (WaterBox_GetSurface1(play, &play->colCtx, pos->x, pos->z, &waterY, &waterBox) && (waterY > sJob.floorY))) {
+        return false;
+    }
+    sJob.pos.y = sJob.floorY;
+    AddCrater(play, &sJob.pos, &sJob.ground, sJob.material, radius, false);
+    for (i = 0; i < sLevel->craters; i++) {
+        if ((sCraters[i].scene == play->sceneId) && (Math_Vec3f_DistXYZ(&sCraters[i].pos, &sJob.pos) < 1.0f)) {
+            sCraters[i].known = 0; // Unlike an explosion, the other games don't make this one by themselves.
+        }
+    }
+    count = 20 * sLevel->count;
+    for (i = 0; i < count; i++) {
+        s16 angle = (i * (0x10000 / count)) + (s16)Rand_CenteredFloat(0x1400);
+        f32 speed = RandRange(3.0f, 9.0f);
+        Vec3f at = sJob.pos;
+        Vec3f velocity = { Math_SinS(angle) * speed, RandRange(6.0f, 16.0f), Math_CosS(angle) * speed };
+
+        at.x += Math_SinS(angle) * radius * 0.6f;
+        at.y += 4.0f;
+        at.z += Math_CosS(angle) * radius * 0.6f;
+        AddDebris(&at, &velocity, sJob.material, RandRange(2.5f, 8.0f), 110 + (s32)(Rand_ZeroOne() * 120.0f), false);
+    }
+    SoundSource_PlaySfxAtFixedWorldPos(play, &sJob.pos, 40, sMaterials[sJob.material].sfx);
+    return true;
 }
 
 void Destruction_OnBreak(PlayState* play, u32* words) {
@@ -3322,9 +3777,9 @@ void Destruction_MarkKnown(u8 set, u8 clear) {
 }
 
 // We join someone else's game.
-void Destruction_StartOver(s32 scene) {
+void Destruction_StartOver(void) {
     ClearMarks();
-    Carve_ForgetElsewhere(scene);
+    Carve_StartOver();
 }
 
 // All explosions are bombs of the game itself, also those of grenades, tanks and the vest.
@@ -3396,7 +3851,9 @@ static void CheckContact(PlayState* play, Player* player) {
                 if ((sPieces[sBreakables[i].first + k].type != PIECE_TIED) &&
                     (DistToBox(tip, &sPieces[sBreakables[i].first + k]) < 8.0f)) {
                     Damage(play, i, 3.0f, tip, &player->actor.world.pos, 6.0f);
-                    SoundSource_PlaySfxAtFixedWorldPos(play, tip, 20, NA_SE_EV_WOOD_HIT);
+                    if (i < FIRST_SMALL) {
+                        SoundSource_PlaySfxAtFixedWorldPos(play, tip, 20, NA_SE_EV_WOOD_HIT);
+                    }
                     sHasHit = true;
                     break;
                 }
@@ -3406,6 +3863,7 @@ static void CheckContact(PlayState* play, Player* player) {
 }
 
 void Destruction_Update(PlayState* play) {
+    static s32 sRoom = -1;
     Player* player = GET_PLAYER(play);
     s32 i;
 
@@ -3426,6 +3884,13 @@ void Destruction_Update(PlayState* play) {
     }
     // What was broken before is still broken.
     if ((play->roomCtx.status == 0) && (play->roomCtx.curRoom.segment != NULL)) {
+        if (sRoom != play->roomCtx.curRoom.num) {
+            // Every room is loaded again, with everything in it.
+            sRoom = play->roomCtx.curRoom.num;
+            for (i = FIRST_SMALL; i < ARRAY_COUNT(sBreakables); i++) {
+                sStates[i].isRemoved = false;
+            }
+        }
         UpdateTower(play);
         if (sIsNewVisit) {
             // What came from another game may have been told before something else blew up.
@@ -3437,7 +3902,7 @@ void Destruction_Update(PlayState* play) {
             if (sStates[i].isRemoved) {
                 RemoveFlames(play, i); // They are lit again every evening.
             }
-            if (sStates[i].isBroken && !sStates[i].isRemoved && (sBreakables[i].scene == play->sceneId)) {
+            if (sStates[i].isBroken && !sStates[i].isRemoved && (sBreakables[i].scene == play->sceneId) && IsInRoom(play, i)) {
                 Remove(play, i);
             }
         }
@@ -3500,7 +3965,19 @@ static Gfx sShredDL[] = {
     gsSP2Triangles(0, 1, 2, 0, 0, 2, 3, 0),
     gsSPEndDisplayList(),
 };
-static Gfx* sDebrisDLs[] = { sRockDL, sPlankDL, sShredDL };
+// A part of something round, with sharp points
+static Vtx sShardVtx[] = {
+    VTX(-100, -35, 70, 0, 0, 215, 215, 215, 255), VTX(0, 15, 105, 0, 0, 255, 255, 255, 255),
+    VTX(95, -30, 45, 0, 0, 195, 195, 195, 255),   VTX(60, -8, -60, 0, 0, 225, 225, 225, 255),
+    VTX(-15, 14, -140, 0, 0, 255, 255, 255, 255), VTX(-75, -20, -40, 0, 0, 180, 180, 180, 255),
+};
+static Gfx sShardDL[] = {
+    gsSPVertex(sShardVtx, 6, 0),
+    gsSP2Triangles(0, 1, 5, 0, 1, 4, 5, 0),
+    gsSP2Triangles(1, 3, 4, 0, 1, 2, 3, 0),
+    gsSPEndDisplayList(),
+};
+static Gfx* sDebrisDLs[] = { sRockDL, sPlankDL, sShredDL, sShardDL };
 
 // These aren't lit by the game's lights, so darken them at night and in caves.
 static f32 GetBrightness(PlayState* play) {
@@ -3510,6 +3987,19 @@ static f32 GetBrightness(PlayState* play) {
     sum += (light->light1Color[0] + light->light1Color[1] + light->light1Color[2]) * 0.6f;
     sum /= 3.0f * 255.0f;
     return CLAMP(sum, 0.3f, 1.0f);
+}
+
+// The light comes from above. A flat piece only catches it when it is turned the right way, for a moment.
+static f32 GetGlint(PlayState* play, Debris* debris, f32 dx, f32 dy, f32 dz) {
+    f32 length = MAX(sqrtf(SQ(dx) + SQ(dy) + SQ(dz)), 1.0f);
+    Vec3f half = { 0.35f - (dx / length), 0.85f - (dy / length), 0.4f - (dz / length) };
+    f32 sin = Math_SinS(debris->rot.x);
+    f32 dot = (half.x * sin * Math_SinS(debris->rot.y)) + (half.y * Math_CosS(debris->rot.x)) +
+              (half.z * sin * Math_CosS(debris->rot.y));
+
+    dot = SQ(dot) / MAX(SQ(half.x) + SQ(half.y) + SQ(half.z), 0.01f);
+    dot = SQ(SQ(dot));
+    return SQ(dot) * (debris->gloss / 255.0f);
 }
 
 // Slightly smaller, seen from the camera: that looks just the same, but it is in front of the wall everywhere.
@@ -3638,14 +4128,15 @@ static void DrawRemains(PlayState* play, u8 light) {
     }
     gDPPipeSync(POLY_OPA_DISP++);
     gSPClearGeometryMode(POLY_OPA_DISP++, G_CULL_BACK);
-    // Stones first, because that texture is still there. Then planks, and then leaves and cloth, without one.
-    for (k = 0; k < (3 * MAX_DEBRIS); k++) {
+    // Stones first, because that texture is still there. Then planks, and then leaves, cloth and shards, without one.
+    for (k = 0; k < (DEBRIS_SHAPES * MAX_DEBRIS); k++) {
         Debris* debris = &sDebris[k % MAX_DEBRIS];
         s32 shape = k / MAX_DEBRIS;
         f32 dx = debris->pos.x - play->view.eye.x;
         f32 dy = debris->pos.y - play->view.eye.y;
         f32 dz = debris->pos.z - play->view.eye.z;
         f32 scale = 0.01f * MIN(debris->life / 15.0f, 1.0f);
+        f32 glint;
 
         if (k == (DEBRIS_PLANK * MAX_DEBRIS)) {
             gDPPipeSync(POLY_OPA_DISP++);
@@ -3664,13 +4155,53 @@ static void DrawRemains(PlayState* play, u8 light) {
         Matrix_RotateYS(debris->rot.y, MTXMODE_APPLY);
         Matrix_RotateXS(debris->rot.x, MTXMODE_APPLY);
         Matrix_Scale(debris->size.x * scale, debris->size.y * scale, debris->size.z * scale, MTXMODE_APPLY);
+        glint = (debris->gloss != 0) ? GetGlint(play, debris, dx, dy, dz) : 0.0f;
         gDPPipeSync(POLY_OPA_DISP++);
-        gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, (debris->color.r * light) >> 8, (debris->color.g * light) >> 8,
-                        (debris->color.b * light) >> 8, 255);
+        gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, LERPIMP((debris->color.r * light) >> 8, 255, glint),
+                        LERPIMP((debris->color.g * light) >> 8, 255, glint), LERPIMP((debris->color.b * light) >> 8, 255, glint), 255);
         MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, play->state.gfxCtx);
         gSPDisplayList(POLY_OPA_DISP++, sDebrisDLs[debris->shape]);
     }
     gSPSetGeometryMode(POLY_OPA_DISP++, G_CULL_BACK | G_LIGHTING);
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
+// Blood is painted over the craters, which would make them look flat. This puts their dark middle and broken rim back, but
+// lets some of the blood through, as if it has soaked in. Without blood it changes almost nothing.
+void Destruction_DrawOverBlood(PlayState* play) {
+    u8 light = 255.0f * GetBrightness(play);
+    s32 isReady = false;
+    s32 i;
+
+    if (!sIsReady || !Destruction_IsEnabled()) {
+        return;
+    }
+    OPEN_DISPS(play->state.gfxCtx);
+    for (i = 0; i < MAX_CRATERS; i++) {
+        Crater* crater = &sCraters[i];
+
+        // The middle of soot is see-through. That is flat anyway.
+        if ((crater->scene != play->sceneId) || (crater->vtx[0].v.cn[3] != 255)) {
+            continue;
+        }
+        if (!isReady) {
+            gDPPipeSync(POLY_OPA_DISP++);
+            gSPClearGeometryMode(POLY_OPA_DISP++, G_LIGHTING | G_FOG | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR);
+            gSPSetGeometryMode(POLY_OPA_DISP++, G_SHADE | G_SHADING_SMOOTH | G_ZBUFFER | G_CULL_BACK);
+            gDPSetCombineLERP(POLY_OPA_DISP++, SHADE, 0, PRIMITIVE, 0, SHADE, 0, PRIMITIVE, 0, 0, 0, 0, COMBINED, 0, 0, 0,
+                              COMBINED);
+            gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, light, light, light, 165);
+            gDPSetRenderMode(POLY_OPA_DISP++, G_RM_PASS, G_RM_ZB_XLU_SURF2);
+            isReady = true;
+        }
+        if (LoadNearerMatrix(play, &crater->pos, crater->radius * 2.0f, CRATER_SCALE, 2600.0f, 0.995f)) {
+            gSPDisplayList(POLY_OPA_DISP++, crater->dl[sHoleSide]);
+        }
+    }
+    if (isReady) {
+        gDPPipeSync(POLY_OPA_DISP++);
+        gSPSetGeometryMode(POLY_OPA_DISP++, G_FOG);
+    }
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
@@ -3712,16 +4243,17 @@ void Destruction_Draw(PlayState* play) {
         gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, light, light, light, 255);
         gDPSetRenderMode(POLY_OPA_DISP++, G_RM_PASS, G_RM_ZB_XLU_SURF2);
         gEXMatrixGroupNoInterpolate(POLY_OPA_DISP++, G_EX_PUSH, G_MTX_MODELVIEW, G_EX_EDIT_NONE);
+        sHoleSide ^= 1;
         for (i = 0; i < MAX_CRATERS; i++) {
             Crater* crater = &sCraters[i];
 
             if ((crater->scene == play->sceneId) &&
                 LoadNearerMatrix(play, &crater->pos, crater->radius * 2.0f, CRATER_SCALE, 2600.0f, 0.995f)) {
-                gSPDisplayList(POLY_OPA_DISP++, crater->dl);
+                DeepenCrater(play, crater, sHoleSide);
+                gSPDisplayList(POLY_OPA_DISP++, crater->dl[sHoleSide]);
             }
         }
         gSPClearGeometryMode(POLY_OPA_DISP++, G_CULL_BACK);
-        sHoleSide ^= 1;
         for (i = 0; i < MAX_HOLE_GROUPS; i++) {
             HoleGroup* group = &sHoles[i];
 

@@ -48,7 +48,6 @@ static u8 sIsSame[LINK_PEERS]; // They have the same version of this mod.
 static s32 sQuiet;
 static u8 sIsReplaying;
 static u8 sIsMuted;
-static u8 sIsSettled; // Everyone who was already dead has been passed on.
 static Player* sFriends[LINK_PEERS];
 static s32 sTarget; // For whom, plus 1. 0 is everyone.
 static u8 sHasJoined;
@@ -467,7 +466,7 @@ static void StartTelling(PlayState* play, s32 peer) {
         if (sIsSharing) {
             Respawn_ForgetElsewhere(play->sceneId);
             Splatter_ForgetAll();
-            Destruction_StartOver(play->sceneId);
+            Destruction_StartOver();
             TreeFire_ForgetAll();
         }
         MarkAll(0xFF, 0);
@@ -668,8 +667,10 @@ static Phase GetPhase(Actor* actor, NpcData* data) {
         case NPC_STATE_FIGHT:
             return PHASE_FIGHT;
         case NPC_STATE_DOWNED:
-        case NPC_STATE_EXECUTED:
             return PHASE_DOWNED;
+        case NPC_STATE_EXECUTED:
+            // Whoever only eats something isn't hurt. The other game would let them bleed to death.
+            return Sprout_IsChewing(actor) ? PHASE_NORMAL : PHASE_DOWNED;
         case NPC_STATE_DYING:
             return PHASE_DEAD;
         default:
@@ -1369,6 +1370,11 @@ RECOMP_EXPORT void AttackNpcs_LinkGive(PlayState* play, u32* words, s32 size, s3
         case LINK_VEST:
             Vest_OnLink(peer);
             break;
+        case LINK_BODY:
+            if (size == 6) {
+                Corpse_OnLink(play, words);
+            }
+            break;
         case LINK_PVP:
             if (size == 2) {
                 Pvp_OnHit(play, player, words);
@@ -1396,6 +1402,9 @@ RECOMP_EXPORT void AttackNpcs_LinkDrawFriend(Actor* friend, PlayState* play, s32
     Guns_SwapFriend();
     Vehicle_DrawFriendPlayer(friend, play);
     Guns_SwapFriend();
+    if (Vest_IsFriendBlownUp(gLinkPeer) || Vest_IsFriendInPieces(gLinkPeer)) {
+        friend->draw = NULL; // Nothing left that could have a name over it. It's filled in again before the next time.
+    }
     Props_SetFriend(NULL);
     gLinkPeer = 0;
 }

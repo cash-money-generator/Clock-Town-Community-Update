@@ -80,9 +80,13 @@ box('red', -10, 10, 640, 656, -1205, -1165, $no, 4); # Beacon
 $P{glass_heli} = [grep { $_->[4] eq 'win' && $_->[0][2] > 240 } @{$P{body_heli}}];
 $P{windshield_heli} = $P{glass_heli};
 $P{body_heli} = [grep { !($_->[4] eq 'win' && $_->[0][2] > 240) } @{$P{body_heli}}];
-# The guns in the doors. A real guard sits behind each; this figure is only there for areas without memory for a guard.
-{ my $x = 176; box('gun', $x + 40, $x + 128, 234, 256, -8, 10, $mi, 4); tube('gun', 6, 6, $mi, [$x + 126,247,1],[$x + 196,250,1]); box('gun', $x + 72, $x + 90, 200, 236, -6, 8, $mi, 3);
-  tube('gun', 5, 5, $mi, [$x + 66,236,0],[$x + 2,112,0]); $part = 'gunner_heli'; loft('coat', 45, $mi, map { [map { [$_->[0] + $x - 20, $_->[2] - 10, $_->[1]] } @$_] } sec(150,40,-34,34,2.6,8), sec(200,46,-46,46,2.6,8), sec(262,42,-54,54,2.6,8), sec(284,22,-24,24,2.4,8));
+# The mounts of the guns in the doors. A real guard sits behind each; the figure is only there for areas without memory for a guard.
+{ my $x = 176; tube('gun', 7, 6, $mi, [$x + 81,236,0],[$x + 40,150,0],[$x + 2,112,0]);
+  # The gun itself, once, around the pin that it turns on. It points at +Z.
+  $part = 'doorgun_heli'; box('gun', -10, 10, -2, 20, -22, 50, $no, 4); box('dark', -7, 7, 20, 25, -10, 34, $no, 2); lathe('gun', 8, 40, $no, [0,-12,0], [0,1,0], [0,9],[12,11]);
+  lathe('gun', 8, 40, $no, [0,12,48], [0,0,1], [0,9],[44,9],[46,5],[68,5],[69,8],[76,8],[77,3]); box('olive2', 12, 40, -16, 12, -8, 28, $no, 3); box('gun', 8, 24, 8, 14, 4, 18, $no, 2); # Barrel and ammunition
+  for my $s (-1, 1) { tube('dark', 4.5, 6, $no, [15*$s,-9,-38],[15*$s,23,-38]) } tube('gun', 3, 5, $no, [-15,20,-38],[15,20,-38]); tube('gun', 3, 5, $no, [-15,-4,-38],[15,-4,-38]); tube('gun', 4, 5, $no, [0,8,-20],[0,8,-38]);
+  $part = 'gunner_heli'; loft('coat', 45, $mi, map { [map { [$_->[0] + $x - 20, $_->[2] - 10, $_->[1]] } @$_] } sec(150,40,-34,34,2.6,8), sec(200,46,-46,46,2.6,8), sec(262,42,-54,54,2.6,8), sec(284,22,-24,24,2.4,8));
   for my $o (-22, 22) { tube('dark', [22,20,16], 4, $mi, [$x - 14,156,$o],[$x + 34,150,$o + 4],[$x + 42,62,$o + 6]); tube('coat', [17,15,13], 4, $mi, [$x - 12,250,$o*2.2],[$x + 26,214,$o*2.0 + 6],[$x + 66,236,$o*.7 + 4]) }
   lathe('skin', 7, 50, $mi, [$x - 14,276,0], [0,1,0], [0,17],[14,26],[34,29]); lathe('helm', 7, 50, $mi, [$x - 14,306,0], [0,1,0], [-6,38],[6,35],[26,27],[38,12],[52,3]); }
 

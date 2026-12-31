@@ -19,6 +19,11 @@ void GunWheel_TakeInput(PlayState* play); // After everything else that uses L
 s32 GunWheel_GetQuick(s32 button);
 void GunWheel_Draw(PlayState* play, const s16* ammo);
 void GunWheel_Reset(void);
+// For the other wheel, see emotes.c
+void GunWheel_StartPointing(void);
+s32 GunWheel_Point(Input* input, s32 slots, s32 isStanding, s32* current);
+f32 GunWheel_GetPush(void);
+void GunWheel_FillDisc(PlayState* play, f32 x, f32 y, f32 radius, s32 r, s32 g, s32 b, s32 a);
 void GunWheel_SetMouse(f32 x, f32 y); // For one frame
 
 #endif

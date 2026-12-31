@@ -1,35 +1,18 @@
 [manifest]
 id = "mm_recomp_attack_all_npcs"
-version = "2.22.0"
+version = "2.27.0"
 display_name = "Clock Town Community Update"
 description = """
-Lets you attack and defeat every NPC, including everyone in Clock Town and story characters. \
-Hurt NPCs scream, run away and can lose limbs, and everyone nearby panics with them. Guards fight back with their spears. Fire arrows burn them, explosions blow them to pieces, and blood stays on floors and walls. \
-An NPC who runs out of health drops to their knees: hit them with your sword to execute them. \
-Play C-Up, C-Left, C-Right, C-Right on the ocarina or hold L and press C-Down to call a supercar, and again to swap it for a Honda Grom. A: get in. R: gas. Z: brake, reverse, both by how far you press the trigger (the Grom has no reverse gear, so Link walks it back). \
-A or C-Down: handbrake. Stick fully up or down: lean forward or back, also in the air. Right stick: look around. B: look back. C-Left: get out. \
-Walk into a loose head to kick it. Hold B next to a body to eat it, which heals you. That also works on what comes out later. \
-The Blast Mask is now an explosive vest: put it on and press B to blow yourself up, along with everyone nearby. \
-Kafei's Mask is now a Tung Tung Tung Sahur mask that swaps your sword for a wooden bat, which breaks bones but doesn't cut. Goron attacks blow Bombers to pieces. \
-As a Goron, use an empty bottle next to someone to tear them in half, or to rip the head off a Bomber. The bottle fills with blood, which heals five hearts. \
-The Bunny Hood is now a pair of sneakers. They still make you fast, but don't talk to a guard with them on. \
-Debug menu: hold L and press Start to change the time of day and the day, stop the clock, turn the police on or off, set the wanted level or go back to the entrance. If you are stuck, hold both for a second. \
-A jumping sword strike that kills cuts people in half from top to bottom. \
-As a Deku, sneak up behind someone and hold B to dive into them, burst out and glide away on your flowers. \
-When you buy Magic Beans, push the stick left or right to choose how many. \
-Use a Magic Bean next to someone and they eat it. A few seconds later a Gutsprout, a man-eating plant, bursts out of them and attacks everyone, including you. \
-Blood also gets on you when you fight up close or eat. Transform to get clean. \
-A six-star wanted level sends more guards after you the more trouble you cause, with a police helicopter at five stars, and tanks and army helicopters with rockets at six. Explosions throw parked vehicles around. \
-Shoot the gunners out of the helicopter with arrows, pull them out with the Hookshot, or hook the helicopter itself to hijack it. In an army helicopter, hold C-Right to fire its rockets. \
-Flying: R up, Z down, stick to tilt and turn, A or C-Down with the stick to strafe, C-Left to get out or jump. Everyone can be Z-targeted. \
-Guns: tap L for an AK-47, a grenade launcher, a shotgun, a .50 caliber revolver and a flamethrower, and again to put them away. Hold L for a wheel with all weapons. \
-Z: aim over the shoulder with the right stick, gyro or mouse. R: fire. B: reload. C-Left: AK. C-Down: grenade launcher. C-Right: shotgun. D-Pad Down: ocarina. Headshots kill at once. \
-The revolver is slow but knocks people over, and the flamethrower sets everything it touches on fire. It also burns webs and melts ice. \
-Explosions blow holes in walls, buildings and the ground, and trees fall over. Fire arrows burn trees. Water splashes. Rain falls into pools of blood, and bodies turn the water around them red. Like all damage, that stays until the Song of Time. \
-New games can skip the part played as Deku Link. All weapons also work inside shops and houses.
+A big update for Clock Town and the world around it, with new things to find, new ways to get around and more life in the streets. Best discovered by playing. \
+Hold L for a wheel, and tap L to switch back and forth. Hold L and press B for emotes: point at one and let go of L. \
+Hold L and press C-Down, or play C-Up, C-Left, C-Right, C-Right on the ocarina, to call something to ride. A: get in. C-Left: get out. R and Z: faster and slower. Right stick: look around. \
+As a Zora: A jumps anywhere (hold Z and press A to talk). B in the air does a backflip that kicks people up and a kick that brings them down. Turning the stick around before B launches you up, also with whoever just bounced off the ground or lies at your feet. Keep pressing B up there to take someone along, or on the ground for a whole row of kicks. \
+Menu: hold L and press Start to change the time and the day, stop the clock or go back to the entrance. If you are stuck, hold both for a second. \
+When you buy Magic Beans, push the stick left or right to choose how many. New games can skip the opening part. \
+The settings below explain the rest, and turn everything on or off. Play together with the Multiplayer mod.
 
-Defeated NPCs return when you leave and re-enter the area. Defeating someone needed for a quest can block that quest until then."""
-short_description = "Attack any NPC, even story characters."
+What you change comes back when you leave an area and return, or with the Song of Time."""
+short_description = "New things to find and do in Clock Town and beyond."
 authors = [ "Unknown" ]
 game_id = "mm"
 minimum_recomp_version = "1.2.2"
@@ -120,7 +103,7 @@ default = "Medium"
 [[manifest.config_options]]
 id = "destruction"
 name = "Destruction"
-description = "Bullet holes, craters, flying debris, and stalls, benches, signs, the festival tower and other things in Clock Town that break and leave rubble behind. Everything stays broken until the Song of Time. The setting changes how much of it can stay at once. Lower this if the game slows down during explosions."
+description = "Bullet holes, craters, flying debris, and stalls, benches, signs, the festival tower and other things in Clock Town that break and leave rubble behind, and bottles, dishes, stools and other small things in its shops and houses. Everything stays broken until the Song of Time. The setting changes how much of it can stay at once. Lower this if the game slows down during explosions."
 type = "Enum"
 options = [ "Off", "Low", "Medium", "High" ]
 default = "Medium"
@@ -152,7 +135,7 @@ default = "On"
 [[manifest.config_options]]
 id = "executions"
 name = "Executions"
-description = "NPCs drop to their knees when their health runs out. Hit them with your sword to finish them off. Guards do this less often. When off, they die right away."
+description = "NPCs drop to their knees when their health runs out. Hit them with your sword to finish them off, or with your fists as a Zora. Guards do this less often. When off, they die right away."
 type = "Enum"
 options = [ "On", "Off" ]
 default = "On"
@@ -168,7 +151,7 @@ default = "Dynamite"
 [[manifest.config_options]]
 id = "vehicles"
 name = "Vehicles"
-description = "C-Up, C-Left, C-Right, C-Right on the ocarina or L + C-Down calls a supercar or a Honda Grom, in any area. When another player drives, get in as usual to sit next to or behind them. Epona's Song still calls Epona. Also lets you hijack the helicopters with the Hookshot."
+description = "C-Up, C-Left, C-Right, C-Right on the ocarina or L + C-Down calls a supercar or a Honda Grom, in any area. When another player drives, get in as usual to sit next to or behind them. Passengers can use their guns, and C-Left gets out. Epona's Song still calls Epona. Also lets you hijack the helicopters with the Hookshot. Other players can press A at a door of yours to use its gun."
 type = "Enum"
 options = [ "On", "Off" ]
 default = "On"

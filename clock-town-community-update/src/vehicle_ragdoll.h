@@ -43,6 +43,8 @@ void Ragdoll_StartSoldier(Ragdoll* ragdoll, const Vec3s* joints, const VehicleBo
 void Ragdoll_GetSoldierJoints(const Ragdoll* ragdoll, const Vec3f* origin, s16 yaw, Vec3s* joints);
 // Knocks it away, most of all the parts near `at`.
 void Ragdoll_Push(Ragdoll* ragdoll, const Vec3f* at, const Vec3f* velocity);
+// The same for the whole body: it is moved, and goes on with this speed. The limbs keep swinging.
+void Ragdoll_Throw(Ragdoll* ragdoll, const Vec3f* shift, const Vec3f* velocity);
 void Ragdoll_Update(Ragdoll* ragdoll, VehicleGroundFunc getGround, RagdollWallFunc getWall, void* arg);
 // The joints for a player at `origin` who is turned by `yaw`
 void Ragdoll_GetJoints(const Ragdoll* ragdoll, const Vec3f* origin, s16 yaw, Vec3s* joints);

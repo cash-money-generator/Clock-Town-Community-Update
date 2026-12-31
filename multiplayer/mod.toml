@@ -1,6 +1,6 @@
 [manifest]
 id = "mm_recomp_multiplayer"
-version = "0.12.0"
+version = "0.13.1"
 display_name = "Multiplayer"
 description = """
 Play with a friend over the network, or with up to three. You see each other and share townspeople, animals, enemies, items, masks, songs, the bank and the clock, and what one of you beats is gone for the others as well. Each has their own rupees, ammo, health, vehicle and horse. The maps show where everyone is. Whoever joins gets the items and the mod settings of the host. In different areas each game goes on by itself. The Song of Time resets everyone's game. \

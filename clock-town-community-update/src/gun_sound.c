@@ -3,6 +3,7 @@
 #include "audio/playback.h"
 #include "audio/soundfont.h"
 #include "vehicle_sound.h"
+#include "voice_data.h"
 #include "zelda_arena.h"
 
 // The guns use sound effects that are a single note and almost never heard: a horse for the shots (Epona is a car now), the
@@ -410,6 +411,225 @@ void GunSound_Preload(void) {
     }
 }
 
+// People without a voice in the game. Three sound effects and three instruments that nothing in the game uses are enough for
+// three of them at once, so there is nothing to give back in time.
+#define CRY_FONT 1
+#define CRY_SLOTS (GUN_SOUND_MAX - GUN_SOUND_CRY)
+#define CRY_CUT_FRAMES 2 // Until the audio thread is done with a cry that was cut off
+#define CRY_MAX_TRIES 10 // Later than that it doesn't fit what happens anymore.
+
+typedef struct {
+    u16 sfxId;
+    u16 script;  // Where it is in the sequence of the sound effects
+    u8 bytes[4]; // How it starts there in the game
+    u8 instrument;
+    s16 timer;   // Frames until it's over
+    s16 wait;    // Frames until the next one may start
+    s16 tries;
+    u32 person;
+    Vec3f pos;
+    const u8* data; // What plays, or waits
+    s32 sampleCount;
+    f32 rate;
+    f32 pitch;
+    f32 loudness;
+    f32 pan;
+} CrySlot;
+
+static CrySlot sCrySlots[CRY_SLOTS] = {
+    { .sfxId = NA_SE_EN_LAST3_DEAD_DEAD1_OLD, .script = 0x81F2, .bytes = { 0xDC, 0x00, 0xC1, 0x37 }, .instrument = 14 },
+    { .sfxId = NA_SE_EN_LAST3_DEAD_DEAD2_OLD, .script = 0x8222, .bytes = { 0xDC, 0x00, 0xC1, 0x2F }, .instrument = 45 },
+    { .sfxId = NA_SE_EN_MIBOSS_FREEZE_OLD, .script = 0x7526, .bytes = { 0xC1, 0x01, 0x88, 0x65 }, .instrument = 51 },
+};
+
+static Instrument** GetCryInstrument(CrySlot* slot) {
+    SoundFont* font;
+
+    if (gAudioCtx.soundFontList == NULL) {
+        return NULL;
+    }
+    font = &gAudioCtx.soundFontList[CRY_FONT];
+    return ((font->instruments != NULL) && (font->numInstruments > slot->instrument)) ? &font->instruments[slot->instrument]
+                                                                                       : NULL;
+}
+
+// The sound effect becomes a single note of that instrument, just longer than the cry.
+static s32 WriteCryScript(CrySlot* slot, s32 ticks) {
+    u8* script = gAudioCtx.seqPlayers[SEQ_PLAYER_SFX].seqData;
+    u16 layer = slot->script + 6;
+    s32 isTheirs = true;
+    s32 i;
+
+    if (script == NULL) {
+        return false;
+    }
+    script += slot->script;
+    for (i = 0; i < ARRAY_COUNT(slot->bytes); i++) {
+        isTheirs = isTheirs && (script[i] == slot->bytes[i]);
+    }
+    if (!isTheirs && ((script[0] != 0xC1) || (script[1] != slot->instrument) || (script[2] != 0x88))) {
+        return false; // Not what I know
+    }
+    script[0] = 0xC1; // The instrument
+    script[1] = slot->instrument;
+    script[2] = 0x88; // One layer
+    script[3] = layer >> 8;
+    script[4] = layer & 0xFF;
+    script[5] = 0xFF;
+    script[6] = 0x67; // A C4
+    script[7] = 0x80 | (ticks >> 8);
+    script[8] = ticks & 0xFF;
+    script[9] = 127;
+    script[10] = 0xFF;
+    return true;
+}
+
+static s32 IsNotePlaying(GunSound* sound, Note* note) {
+    TunedSample* tuned = note->sampleState.tunedSample;
+
+    return note->sampleState.bitField0.enabled && !note->sampleState.bitField1.isSyntheticWave &&
+           ((tuned == &sound->instrument.lowPitchTunedSample) || (tuned == &sound->instrument.normalPitchTunedSample) ||
+            (tuned == &sound->instrument.highPitchTunedSample));
+}
+
+// The next cry takes the place of the last one in memory. A note that is still in the middle of the last one could be past the
+// end of the next one, which breaks the mixer.
+static s32 IsCryPlaying(CrySlot* slot) {
+    s32 i;
+
+    for (i = 0; (gAudioCtx.notes != NULL) && (i < gAudioCtx.numNotes); i++) {
+        if (IsNotePlaying(&sSounds[GUN_SOUND_CRY + (slot - sCrySlots)], &gAudioCtx.notes[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void StartCry(CrySlot* slot) {
+    static f32 sOne = 1.0f;
+    GunSound* sound = &sSounds[GUN_SOUND_CRY + (slot - sCrySlots)];
+    Instrument** instrument = GetCryInstrument(slot);
+    f32 seconds = slot->sampleCount / (slot->rate * slot->pitch);
+    s32 size = slot->sampleCount / 16 * 9;
+
+    slot->timer = 0;
+    if ((instrument == NULL) || (sound->loaded == NULL) || !WriteCryScript(slot, (s32)(seconds * 96.0f) + 8)) {
+        return;
+    }
+    Lib_MemCpy(sound->loaded->data, (void*)slot->data, size);
+    bzero(&sound->loaded->data[size], 32); // The hardware reads a little past the end.
+    sound->loaded->loop.header.loopEnd = sound->loaded->loop.header.sampleEnd = slot->sampleCount;
+    sound->safeLoop = sound->loaded->loop;
+    sound->sample.size = size;
+    sound->instrument.lowPitchTunedSample.tuning = sound->instrument.normalPitchTunedSample.tuning =
+        sound->instrument.highPitchTunedSample.tuning = slot->rate / OUTPUT_RATE;
+    sound->pitch = slot->pitch;
+    sound->loudness = slot->loudness;
+    sound->pan = slot->pan;
+    *instrument = &sound->instrument;
+    slot->timer = (s16)(seconds * 20.0f) + 4;
+    AudioSfx_PlaySfx(slot->sfxId, &slot->pos, 4, &sOne, &sOne, &gSfxDefaultReverb);
+}
+
+static void CutCry(CrySlot* slot) {
+    if (slot->wait == 0) {
+        sSounds[GUN_SOUND_CRY + (slot - sCrySlots)].loudness = 0.0f;
+        AudioSfx_StopByPosAndId(&slot->pos, slot->sfxId);
+        slot->wait = CRY_CUT_FRAMES;
+    }
+    slot->timer = 0;
+    slot->data = NULL;
+    slot->person = 0;
+}
+
+s32 GunSound_PlayCry(const u8* data, s32 sampleCount, f32 rate, u32 person, Vec3f* projectedPos, f32 pitch, f32 loudness, f32 pan) {
+    // Room for the longest one
+    static const GunSoundData sRoom = { gVoiceSamples, VOICE_MAX_SAMPLES, VOICE_RATE, NULL };
+    CrySlot* slot = NULL;
+    CrySlot* quietest = &sCrySlots[0];
+    s32 i;
+
+    for (i = 0; i < CRY_SLOTS; i++) {
+        CrySlot* other = &sCrySlots[i];
+
+        if ((other->person == person) && ((other->timer > 0) || (other->wait > 0))) {
+            CutCry(other); // Nobody has two voices.
+        }
+        if ((other->timer == 0) && (other->wait == 0) && (slot == NULL)) {
+            slot = other;
+        }
+        if (other->loudness < quietest->loudness) {
+            quietest = other;
+        }
+    }
+    if (slot == NULL) {
+        // One that was cut off and has nothing to say yet, or else the quietest
+        for (i = 0; i < CRY_SLOTS; i++) {
+            if ((sCrySlots[i].wait > 0) && (sCrySlots[i].data == NULL)) {
+                slot = &sCrySlots[i];
+            }
+        }
+        if (slot == NULL) {
+            if (quietest->loudness >= loudness) {
+                return true; // Nobody would hear it.
+            }
+            slot = quietest;
+            CutCry(slot);
+        }
+    }
+    if ((GetCryInstrument(slot) == NULL) || !Load(&sSounds[GUN_SOUND_CRY + (slot - sCrySlots)], &sRoom)) {
+        return false;
+    }
+    slot->person = person;
+    slot->pos = *projectedPos;
+    slot->data = data;
+    slot->sampleCount = sampleCount;
+    slot->rate = rate;
+    slot->pitch = pitch;
+    slot->loudness = loudness;
+    slot->pan = pan;
+    slot->tries = 0;
+    if ((slot->wait == 0) && IsCryPlaying(slot)) {
+        slot->wait = 1;
+    }
+    if (slot->wait == 0) {
+        StartCry(slot);
+        return slot->timer > 0;
+    }
+    return true;
+}
+
+static void UpdateCries(void) {
+    s32 i;
+
+    for (i = 0; i < CRY_SLOTS; i++) {
+        CrySlot* slot = &sCrySlots[i];
+
+        DECR(slot->timer);
+        if ((slot->wait == 0) || (--slot->wait > 0) || (slot->data == NULL)) {
+            continue;
+        }
+        if (!IsCryPlaying(slot)) {
+            StartCry(slot);
+        } else if (++slot->tries < CRY_MAX_TRIES) {
+            slot->wait = 1;
+        } else {
+            slot->data = NULL;
+            slot->person = 0;
+        }
+    }
+}
+
+static void ForgetCries(void) {
+    s32 i;
+
+    for (i = 0; i < CRY_SLOTS; i++) {
+        sCrySlots[i].timer = sCrySlots[i].wait = 0;
+        sCrySlots[i].person = 0;
+        sCrySlots[i].data = NULL;
+    }
+}
+
 static void EndDuck(s32 frames) {
     sDuck = 0;
     AudioSeq_SetVolumeScale(SEQ_PLAYER_BGM_MAIN, VOL_SCALE_INDEX_SFX, 0x7F, frames);
@@ -419,6 +639,7 @@ void GunSound_Update(void) {
     s32 i;
 
     UpdateRotor();
+    UpdateCries();
     for (i = 0; i < ARRAY_COUNT(sSlots); i++) {
         if ((sSlots[i].timer > 0) && (--sSlots[i].timer == 0)) {
             Restore(&sSlots[i]);
@@ -440,6 +661,7 @@ void GunSound_OnPlayDestroy(void) {
     if (sDuck > 0) {
         EndDuck(1);
     }
+    ForgetCries();
     sRotorTime = 0;
     sRotorPower = sRotorPan = sRotorBest = 0.0f;
     for (i = 0; i < ARRAY_COUNT(sSlots); i++) {
@@ -456,14 +678,8 @@ void GunSound_OnPlayDestroy(void) {
         sound->sample.loop = &sound->safeLoop;
         sound->sample.book = (AdpcmBook*)&sound->safeBook;
         for (j = 0; (gAudioCtx.notes != NULL) && (j < gAudioCtx.numNotes); j++) {
-            Note* note = &gAudioCtx.notes[j];
-            TunedSample* tuned = note->sampleState.tunedSample;
-
-            if (note->sampleState.bitField0.enabled && !note->sampleState.bitField1.isSyntheticWave &&
-                ((tuned == &sound->instrument.lowPitchTunedSample) ||
-                 (tuned == &sound->instrument.normalPitchTunedSample) ||
-                 (tuned == &sound->instrument.highPitchTunedSample))) {
-                AudioPlayback_NoteDisable(note);
+            if (IsNotePlaying(sound, &gAudioCtx.notes[j])) {
+                AudioPlayback_NoteDisable(&gAudioCtx.notes[j]);
             }
         }
     }

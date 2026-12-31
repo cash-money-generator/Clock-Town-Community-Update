@@ -32,6 +32,8 @@ typedef struct {
     u8 exists;
 } Shape;
 
+#define FIRST_USE_CHANCE 0.5f
+
 static Shape sShapes[MAX_SHAPES];
 static s32 sToggles;
 static s32 sNeeded;
@@ -42,6 +44,7 @@ static s32 sCount;
 static s16 sSceneId = -1;
 static u8 sWasActive;
 static u8 sIsHaunted;
+static u8 sWasUsed; // At least once since the game was started
 
 static s32 Pick(s32 min, s32 max) {
     s32 pick = min + (s32)(Rand_ZeroOne() * ((max - min) + 1));
@@ -269,7 +272,8 @@ static void CountToggles(PlayState* play, Player* player) {
         if (sTicks > FAST_TIME) {
             sToggles = 0;
         }
-        if (sToggles >= sNeeded) {
+        // They may also be there the very first time.
+        if ((sToggles >= sNeeded) || (!sWasUsed && (Rand_ZeroOne() < FIRST_USE_CHANCE))) {
             sToggles = 0;
             sNeeded = 0;
             sIsHaunted = true;
@@ -281,6 +285,7 @@ static void CountToggles(PlayState* play, Player* player) {
                 sCount = i + 1;
             }
         }
+        sWasUsed = true;
         sTicks = 0;
     } else if (!isActive && sWasActive) {
         // The time with them in it doesn't count, so the next one is always a normal one.

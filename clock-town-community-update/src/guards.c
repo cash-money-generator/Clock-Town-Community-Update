@@ -481,6 +481,15 @@ s32 Guard_PushRagdoll(PlayState* play, Actor* actor, NpcData* data, Vec3f* point
     return true;
 }
 
+// Only while he is still moving. The speed is for each update.
+void Guard_ThrowRagdoll(Actor* actor, const Vec3f* shift, const Vec3f* velocity) {
+    GuardRagdoll* ragdoll = FindRagdoll(actor);
+
+    if (ragdoll != NULL) {
+        Ragdoll_Throw(&ragdoll->body, shift, velocity);
+    }
+}
+
 s32 Guard_IsFalling(Actor* actor) {
     return FindRagdoll(actor) != NULL;
 }

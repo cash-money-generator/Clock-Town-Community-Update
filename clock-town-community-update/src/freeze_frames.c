@@ -60,6 +60,21 @@ void FreezeFrames_OnKill(PlayState* play, Actor* actor) {
         return;
     }
     frames = (s32)((GET_SETTING(double, "freeze_length") * 20.0) + 0.5);
+    if (Execution_IsActive() && !Izuna_IsActive()) {
+        frames = MIN(frames, 2); // Those already stop for a moment when they hit.
+    }
     SetFreezeLength(CLAMP(frames, 1, 40));
     Enemy_StartFinishingBlow(play, actor);
+}
+
+void FreezeFrames_OnBigHit(PlayState* play, Actor* actor, s32 frames) {
+    s32 usual = (s32)((GET_SETTING(double, "freeze_length") * 20.0) + 0.5);
+
+    if (Link_IsReplaying() || (GET_SETTING(u32, "freeze_frames") == FREEZE_OFF)) {
+        return;
+    }
+    SetFreezeLength(CLAMP(MAX(usual, frames), 1, 40));
+    if (play->actorCtx.freezeFlashTimer == 0) {
+        Enemy_StartFinishingBlow(play, actor);
+    }
 }

@@ -1948,6 +1948,7 @@ void Splatter_Draw(PlayState* play) {
         if (sWetness > 0.0f) {
             DrawRainRings(play, brightness);
         }
+        Destruction_DrawOverBlood(play);
         gEXPopMatrixGroup(POLY_OPA_DISP++, G_MTX_MODELVIEW);
         gSPSetGeometryMode(POLY_OPA_DISP++, G_CULL_BACK);
     }

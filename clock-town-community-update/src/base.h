@@ -34,7 +34,11 @@ typedef enum {
     SEVER_HALF, // Everything above the waist
     SEVER_CLEAVE, // From top to bottom
     SEVER_ALL, // Blown to pieces
+    SEVER_NEAR, // What a bullet hit, see severPos. Only for players.
+    SEVER_NEAR_BURST, // The same, and a head bursts
 } SeverRequest;
+
+#define KNEEL_DEPTH 0.24f // How far someone on their knees is down, compared to the height
 
 // Which way a body is turned: it faces twist, and leans over towards yaw by spin.
 typedef struct {
@@ -64,6 +68,7 @@ typedef struct {
     f32 limp; // 0 to 1
     f32 radius; // Of the wound
     Vec3f dir;  // From the body to the piece, when it came off
+    f32 damage; // From bullets. At 1 nothing is left of it.
 } SeveredPiece;
 
 // What to put back when an NPC has calmed down.
@@ -103,6 +108,7 @@ typedef struct {
     u8 canBleed;
     u8 burnIsFatal;
     u8 hasLanded;
+    u8 bounces; // How often he still comes off the ground, after a kick down to it
     u8 hasPool;
     u8 isCounted; // As a death, before the body falls
     f32 kneel; // 0 to 1
@@ -153,6 +159,7 @@ typedef struct {
 
     // Dismemberment
     u8 severRequest;
+    Vec3f severPos; // Where the bullet hit, seen from the actor's position
     u8 pieceCount;
     u8 isHalved;
     u8 bites;
@@ -221,6 +228,8 @@ typedef struct {
     u32 linkSeed;
 
     // Only used by decapitated Bombers.
+    u8 isHeadGone;
+    f32 headDamage;
     u8 headReady; // Set once the body has been drawn, which is when the position of the neck is known.
     s16 headYaw;
     s16 headSpin;
@@ -297,11 +306,15 @@ void Destruction_Forget(u32 time);
 void Destruction_ForgetAll(void);
 s32 Destruction_GetTreeLength(Actor* actor); // 0 if it isn't a tree
 void Destruction_BulletHit(PlayState* play, Vec3f* pos, Vec3f* dir, CollisionPoly* poly, s32 bgId, s32 isShotgun, s32 isHeavy);
+void Destruction_ClearSoot(PlayState* play, Vec3f* pos, f32 radius);
+void Destruction_DropSoot(s32 scene, Vec3f* pos, f32 radius);
 void Destruction_Scorch(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 radius);
 s32 Destruction_Trace(PlayState* play, Vec3f* from, Vec3f* dir, f32* dist, s32 isWall);
+s32 Destruction_Slam(PlayState* play, Vec3f* pos, f32 radius);
 void Destruction_ShootActor(PlayState* play, Actor* actor, Vec3f* from);
 void Destruction_Update(PlayState* play);
 void Destruction_Draw(PlayState* play);
+void Destruction_DrawOverBlood(PlayState* play);
 
 s32 Splatter_GetMaxPieces(void);
 void Splatter_Update(PlayState* play);
@@ -356,6 +369,7 @@ enum {
 
 s32 Sprout_IsFeeding(void);
 s32 Sprout_IsHost(Actor* actor);
+s32 Sprout_IsChewing(Actor* actor);
 s32 Sprout_IsSprout(Actor* actor);
 s32 Sprout_IsKilling(void);
 s32 Sprout_Distract(Actor* actor);
@@ -416,6 +430,7 @@ void Townsfolk_PostUpdate(PlayState* play);
 void Townsfolk_Reset(void);
 
 void FreezeFrames_OnKill(PlayState* play, Actor* actor);
+void FreezeFrames_OnBigHit(PlayState* play, Actor* actor, s32 frames); // At least this long, unless they are off
 
 s32 Reactions_IsLiving(Actor* actor);
 s32 Reactions_TakeOver(PlayState* play, Actor* actor, Collider* hurtbox);
@@ -449,6 +464,10 @@ s32 Guard_StartRagdoll(PlayState* play, Actor* actor, NpcData* data);
 s32 Guard_IsFalling(Actor* actor);
 s32 Guard_UpdateRagdoll(PlayState* play, Actor* actor, NpcData* data);
 s32 Guard_PushRagdoll(PlayState* play, Actor* actor, NpcData* data, Vec3f* point, Vec3f* move);
+void Reactions_SetBounces(Actor* actor);
+void Reactions_ThrowBody(PlayState* play, Actor* actor, s16 yaw, f32 speed, f32 up);
+void Corpse_TellThrow(Actor* actor);
+void Guard_ThrowRagdoll(Actor* actor, const Vec3f* shift, const Vec3f* velocity);
 void Guard_Reset(void);
 
 // The wanted level
@@ -486,7 +505,13 @@ void Army_PlayRotor(PlayState* play, Vec3f* pos, Vec3f* velocity, Vec3f* project
 void Army_DropHelicopter(PlayState* play, Vec3f* pos, Vec3f* velocity, s16 yaw, s32 isArmy);
 void Army_FireRocket(PlayState* play, Player* player, Vec3f* velocity, s16 yaw, s16 pitch, s32 side);
 void Army_SetHelicopterMatrix(Vec3f* pos, s16 yaw, s16 pitch, s16 roll);
-void Army_DrawHelicopter(PlayState* play, Vec3f* pos, s16 rotor, s16 tailRotor, s32 isArmy);
+typedef struct {
+    s16 yaw;   // From straight out of the door, positive is left
+    s16 pitch; // Positive is down
+} DoorGun;
+
+// The guns are those in the left and the right door.
+void Army_DrawHelicopter(PlayState* play, Vec3f* pos, s16 rotor, s16 tailRotor, s32 isArmy, const DoorGun* guns);
 s32 Vehicle_CanHijack(Player* player);
 void Vehicle_Hijack(PlayState* play, Player* player, Vec3f* pos, Vec3f* velocity, s16 yaw, s32 isArmy);
 s32 CanBeKilled(void);
@@ -494,8 +519,20 @@ void Vehicle_Push(PlayState* play, Vec3f* pos, f32 radius, f32 speed);
 void Vehicle_Blast(PlayState* play, Vec3f* pos, f32 radius, s32 isPlayers);
 void Vehicle_SetReflections(PlayState* play);
 void Vehicle_Eject(void);
+s32 Vehicle_KnockOff(s16 yaw, f32 push);
 void Vehicle_SetupModels(PlayState* play, Vec3f* pos);
 void Vehicle_DrawModel(GraphicsContext* gfxCtx, Gfx* model);
+
+// What a Zora does instead of an execution
+s32 Izuna_IsActive(void);
+s32 Izuna_IsVictim(Actor* actor);
+s32 Izuna_TryStart(PlayState* play, Player* player, Actor* actor, Collider* attack);
+void Izuna_BeforePlayerDraw(Player* player);
+void Izuna_AfterPlayerDraw(Player* player);
+void Izuna_Reset(void);
+void Izuna_PreUpdate(void);
+void Izuna_Pose(Vec3s* joints);
+void Army_AddSlash(Vec3f* from, Vec3f* to, f32 width);
 
 s32 Execution_IsEnabled(void);
 s32 Execution_IsActive(void);
@@ -529,6 +566,7 @@ s32 GunWheel_GetNext(s32 gun, s32 step);
 void ModCamera_Start(PlayState* play);
 void ModCamera_SkipEntrance(PlayState* play);
 void ModCamera_Set(PlayState* play, Vec3f* at, Vec3f* eye, f32 fov);
+void ModCamera_Shake(PlayState* play, s32 up, s32 side, s32 roll, s32 time);
 void ModCamera_End(PlayState* play);
 void ModCamera_Reset(void);
 
@@ -536,9 +574,23 @@ s32 IsPlayerReady(PlayState* play, Player* player);
 s32 Vehicle_IsEnabled(void);
 s32 Vehicle_IsDriving(void);
 s32 Vehicle_IsPassenger(void);
+s32 Vehicle_IsGunner(void);
+// Next to or behind the driver, with both hands free for a gun
+s32 Vehicle_IsShooter(void);
+Player* Vehicle_GetShootersDriver(void); // Or NULL
+void Vehicle_GetShoulder(Player* player, Vec3f* pos);
+void Vehicle_GetVelocity(Vec3f* velocity);
+f32 Vehicle_GetCameraLift(void);
+s32 Vehicle_IsDrawingShooter(void); // Whether the one being drawn sits like that // In the door of someone else's helicopter
+s32 Vehicle_IsFriendGunner(s32 peer);
+void Flinch_Hit(PlayState* play, Player* player, s32 peer, s16 yaw);
+void Flinch_BeforePlayerDraw(PlayState* play, Player* player, s32 peer);
+void Flinch_AfterPlayerDraw(Player* player);
+
 void Pvp_AddColliders(PlayState* play);
 void Pvp_ProcessHits(PlayState* play);
 s32 Pvp_Burn(Actor* actor);
+void Pvp_HitAgain(Actor* actor);
 s32 Vehicle_IsCallHeld(Input* input); // L, while on foot
 s32 Vehicle_IsAttack(Collider* attack);
 f32 Vehicle_GetSpeed(void);

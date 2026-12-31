@@ -182,6 +182,7 @@ RECOMP_HOOK("Player_Draw") void Props_BeforePlayerDraw(Actor* thisx, PlayState* 
     if (sIsFriend) {
         Bloody_BeforePlayerDraw(play, sDrawn);
         Guns_BeforePlayerDraw(play, sDrawn);
+        Flinch_BeforePlayerDraw(play, sDrawn, gLinkPeer);
         return;
     }
     CheckCamera(play, sDrawn);
@@ -189,9 +190,11 @@ RECOMP_HOOK("Player_Draw") void Props_BeforePlayerDraw(Actor* thisx, PlayState* 
     sDrawStart[1] = play->state.gfxCtx->polyXlu.p;
     Execution_BeforePlayerDraw(sDrawn);
     Grab_BeforePlayerDraw(sDrawn);
+    Izuna_BeforePlayerDraw(sDrawn);
     BloodBottle_BeforePlayerDraw(sDrawn);
     Bloody_BeforePlayerDraw(play, sDrawn);
     Guns_BeforePlayerDraw(play, sDrawn);
+    Flinch_BeforePlayerDraw(play, sDrawn, -1);
 }
 
 static void Remember(PropPlace place) {
@@ -260,6 +263,9 @@ static void FinishPlayer(void) {
 
     RestoreModels();
     sDrawn = NULL;
+    if (player != NULL) {
+        Flinch_AfterPlayerDraw(player);
+    }
     if (sIsFriend && (player != NULL)) {
         Guns_AfterPlayerDraw(play, player);
         Bloody_AfterFriendDraw(play, player);
@@ -267,10 +273,11 @@ static void FinishPlayer(void) {
         Guns_AfterPlayerDraw(play, player);
         Execution_AfterPlayerDraw(player);
         Grab_AfterPlayerDraw(player);
+        Izuna_AfterPlayerDraw(player);
         BloodBottle_AfterPlayerDraw();
         Bloody_AfterPlayerDraw(play, player);
     }
-    if ((player == NULL) || (sIsFriend ? Vest_IsFriendBlownUp(gLinkPeer) : Vest_IsBlownUp())) {
+    if ((player == NULL) || (sIsFriend ? (Vest_IsFriendBlownUp(gLinkPeer) || Vest_IsFriendInPieces(gLinkPeer)) : Vest_IsBlownUp())) {
         return;
     }
     hasVest = IsWearing(player, PLAYER_MASK_BLAST) && sHasPlace[PROP_TORSO];

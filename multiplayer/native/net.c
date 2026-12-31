@@ -1181,7 +1181,6 @@ static s32 Net_Play(Net* net, u32* words) {
         net->started = 1;
         net->error[0] = net->error[1] = net->error[2] = 0.0f;
         net->wasGuessing = 0;
-        error = 0.0;
     } else {
         // Exactly one tick each time, but a bit faster or slower to stay at the right distance
         double change = error * 0.05;

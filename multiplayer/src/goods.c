@@ -3,6 +3,7 @@
 #include "share.h"
 #include "net.h"
 #include "menu.h"
+#include "world.h"
 #include "recomputils.h"
 
 // What both players have together: items, weapons, masks, songs and the bank. Rupees, hearts and ammunition are everyone's
@@ -20,6 +21,7 @@ typedef enum {
     GOODS_MAGIC,
     GOODS_BANK_SET,
     GOODS_BANK_ADD,
+    GOODS_TEMPLES,  // bits: beaten this time around, so the area around it has changed
 } Goods;
 
 #define FULL 0x100 // One of everything the host has, rather than something new
@@ -44,6 +46,7 @@ typedef struct {
     u8 dungeons[DUNGEONS];
     u8 magic;
     s32 bank;
+    u32 temples;
 } Has;
 
 static Has sLast;
@@ -51,6 +54,92 @@ static u8 sIsReady;
 static u8 sHasBank;  // The one who joined uses the host's
 static s32 sOwnBank; // and gets his own back afterwards
 static s16 sNewTimer;
+static u32 sWaiting; // Temples the others have beaten, for when we are out of the boss's room
+static u8 sIsOld;    // The area we are in looks different now.
+
+// ---- The areas around the temples ----
+
+#define TEMPLES 4
+
+typedef struct {
+    u16 flag;
+    s32 remains;
+    s16 scenes[9]; // The ones that change
+} Temple;
+
+static Temple sTemples[TEMPLES] = {
+    { WEEKEVENTREG_CLEARED_WOODFALL_TEMPLE, QUEST_REMAINS_ODOLWA, { SCENE_20SICHITAI, SCENE_21MITURINMAE, -1 } },
+    { WEEKEVENTREG_CLEARED_SNOWHEAD_TEMPLE,
+      QUEST_REMAINS_GOHT,
+      { SCENE_10YUKIYAMANOMURA, SCENE_11GORONNOSATO, SCENE_17SETUGEN, SCENE_12HAKUGINMAE, SCENE_14YUKIDAMANOMITI,
+        SCENE_13HUBUKINOMITI, SCENE_16GORON_HOUSE, SCENE_GORONRACE, -1 } },
+    { WEEKEVENTREG_CLEARED_GREAT_BAY_TEMPLE, QUEST_REMAINS_GYORG, { SCENE_30GYOSON, SCENE_31MISAKI, -1 } },
+    { WEEKEVENTREG_CLEARED_STONE_TOWER_TEMPLE, QUEST_REMAINS_TWINMOLD, { SCENE_IKANA, -1 } },
+};
+
+static u32 GetTemples(void) {
+    u32 bits = 0;
+    s32 i;
+
+    for (i = 0; i < TEMPLES; i++) {
+        if (CHECK_WEEKEVENTREG(sTemples[i].flag)) {
+            bits |= 1 << i;
+        }
+    }
+    return bits;
+}
+
+// Whoever is still with the boss gets to leave the way the game means it.
+static s32 IsWithBoss(s32 scene) {
+    switch (scene) {
+        case SCENE_MITURIN_BS:
+        case SCENE_HAKUGIN_BS:
+        case SCENE_SEA_BS:
+        case SCENE_INISIE_BS:
+        case SCENE_KYOJINNOMA:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void ChangeAreas(s32 scene) {
+    s32 i;
+    s32 k;
+
+    if ((sWaiting == 0) || IsWithBoss(scene)) {
+        return;
+    }
+    for (i = 0; i < TEMPLES; i++) {
+        if (!(sWaiting & (1 << i)) || CHECK_WEEKEVENTREG(sTemples[i].flag)) {
+            continue;
+        }
+        SET_WEEKEVENTREG(sTemples[i].flag);
+        for (k = 0; sTemples[i].scenes[k] >= 0; k++) {
+            sIsOld |= scene == sTemples[i].scenes[k];
+        }
+    }
+    sWaiting = 0;
+}
+
+static void UpdateTemples(PlayState* play) {
+    ChangeAreas(play->sceneId);
+    if (sIsOld && World_MakeAgain(play, GET_PLAYER(play))) {
+        sIsOld = false;
+    }
+}
+
+// Another area is there now, and it's made the way it should be.
+void Goods_OnNewArea(void) {
+    if (gSaveContext.gameMode == GAMEMODE_NORMAL) {
+        ChangeAreas(Entrance_GetSceneIdAbsolute(gSaveContext.save.entrance));
+    }
+    sIsOld = false;
+}
+
+void Goods_OnNewCycle(void) {
+    sWaiting = 0;
+}
 
 static s32 IsBottle(s32 slot) {
     return (slot >= SLOT_BOTTLE_1) && (slot <= SLOT_BOTTLE_6);
@@ -92,6 +181,7 @@ static void Look(Has* has) {
     }
     has->magic = data->isMagicAcquired ? (data->isDoubleMagicAcquired ? 2 : 1) : 0;
     has->bank = HS_GET_BANK_RUPEES();
+    has->temples = GetTemples() | sWaiting;
 }
 
 static void Tell(Goods what, u32 a, u32 b) {
@@ -135,6 +225,9 @@ static void TellNew(Has* before, Has* now, u32 full) {
     }
     if (now->magic > before->magic) {
         Tell(GOODS_MAGIC | full, now->magic, 0);
+    }
+    if (now->temples & ~before->temples) {
+        Tell(GOODS_TEMPLES | full, now->temples & ~before->temples, 0);
     }
 }
 
@@ -265,6 +358,21 @@ void Goods_OnEvent(PlayState* play, u32* words) {
         case GOODS_MAGIC:
             isNew = TakeMagic(a);
             break;
+        case GOODS_TEMPLES:
+            if (isFull && (gRole == ROLE_HOST)) {
+                // Someone who joins has beaten it before. That only counts if the host has beaten this boss too, because
+                // otherwise he couldn't do it himself anymore.
+                for (b = 0; b < TEMPLES; b++) {
+                    if ((a & (1 << b)) && CHECK_QUEST_ITEM(sTemples[b].remains)) {
+                        sWaiting |= 1 << b;
+                        Tell(GOODS_TEMPLES, 1 << b, 0); // and the rest
+                    }
+                }
+            } else {
+                sWaiting |= a & ((1 << TEMPLES) - 1);
+            }
+            sLast.temples |= sWaiting;
+            return;
         case GOODS_BANK_SET:
             if (gRole == ROLE_JOIN) {
                 if (!sHasBank) {
@@ -298,6 +406,7 @@ void Goods_OnEvent(PlayState* play, u32* words) {
 RECOMP_HOOK("Sram_OpenSave") void Goods_OnOpenSave(void) {
     sIsReady = false;
     sHasBank = false;
+    sWaiting = 0;
 }
 
 void Goods_Update(PlayState* play) {
@@ -333,10 +442,14 @@ void Goods_Update(PlayState* play) {
         if (gRole != ROLE_HOST) {
             gSendTo = 1;
             Tell(GOODS_HELLO, 0, 0);
+            if (sLast.temples != 0) {
+                Tell(GOODS_TEMPLES | FULL, sLast.temples, 0);
+            }
             gSendTo = TO_ALL;
         }
         return;
     }
+    UpdateTemples(play);
     Look(&sNow);
     TellNew(&sLast, &sNow, 0);
     if ((sNow.bank != sLast.bank) && ((gRole == ROLE_HOST) || sHasBank)) {

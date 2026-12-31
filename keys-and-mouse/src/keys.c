@@ -27,6 +27,7 @@ RECOMP_IMPORT("mm_recomp_attack_all_npcs", void AttackNpcs_SetMouseLook(s32 x, s
 #define MODE_AIMING 4
 #define MODE_WHEEL 8
 #define MODE_FLYING 16
+#define MODE_PASSENGER 32 // Together with driving. He can shoot, and somebody else steers.
 
 typedef enum {
     KEY_ATTACK,
@@ -55,6 +56,7 @@ typedef enum {
     KEY_RISE,
     KEY_SINK,
     KEY_STRAFE,
+    KEY_EMOTE,
     KEY_MAX
 } Key;
 
@@ -63,7 +65,7 @@ static const char* sSettings[KEY_MAX] = {
     "key_reload",    "key_call",      "key_gas",      "key_brake",      "key_handbrake", "key_look_back",
     "key_stars_up",  "key_stars_down", "key_stars_clear", "key_debug",  "key_friend",
     "key_forward",   "key_back",      "key_left",     "key_right",      "key_steer_left", "key_steer_right",
-    "key_rise",      "key_sink",      "key_strafe",
+    "key_rise",      "key_sink",      "key_strafe",     "key_emote",
 };
 
 static s32 sHasNpcMod;
@@ -73,6 +75,7 @@ static u32 sPrevHeld;
 static u16 sComboHold; // Both buttons of a combination, one update after the other
 static u16 sComboPress;
 static s16 sComboStep;
+static s16 sEmoteTime; // Updates that its key has been held
 
 #define IS_ON(id) (recomp_get_config_u32(id) == 0)
 #define HELD(key) ((sHeld >> (key)) & 1)
@@ -152,6 +155,7 @@ static void UpdateKeys(PlayState* play, Input* input, u32 mode) {
     s32 isText = Message_GetState(&play->msgCtx) != TEXT_STATE_NONE;
     s32 isPaused = play->pauseCtx.state != PAUSE_STATE_OFF;
     s32 isReload;
+    s32 isSteering = (mode & MODE_DRIVING) && !(mode & MODE_PASSENGER);
     u32 mouse = 0;
 
     if (PRESSED(KEY_DEBUG)) {
@@ -160,7 +164,7 @@ static void UpdateKeys(PlayState* play, Input* input, u32 mode) {
     if (sHasFriendMod && PRESSED(KEY_FRIEND)) {
         Combine(BTN_L, BTN_R);
     }
-    if (!(mode & MODE_DRIVING)) {
+    if (!isSteering) {
         Push(input, HELD(KEY_RIGHT) - HELD(KEY_LEFT), HELD(KEY_FORWARD) - HELD(KEY_BACK));
     }
     if (isPaused) {
@@ -171,7 +175,7 @@ static void UpdateKeys(PlayState* play, Input* input, u32 mode) {
     if (isReload && (mode & (MODE_DRIVING | MODE_GUN))) {
         Release(input, BTN_R);
     }
-    if (mode & MODE_DRIVING) {
+    if (isSteering) {
         s32 gas = HELD(KEY_GAS);
         s32 brake = HELD(KEY_BRAKE);
 
@@ -209,7 +213,14 @@ static void UpdateKeys(PlayState* play, Input* input, u32 mode) {
             Hold(input, BTN_CLEFT, true);
         }
     } else {
-        if (HELD(KEY_USE)) {
+        if (mode & MODE_PASSENGER) {
+            if (PRESSED(KEY_USE)) {
+                Hold(input, BTN_CLEFT, true);
+            }
+            if (HELD(KEY_LOOK_BACK) && !(mode & MODE_GUN)) {
+                Hold(input, BTN_B, PRESSED(KEY_LOOK_BACK));
+            }
+        } else if (HELD(KEY_USE)) {
             Hold(input, BTN_A, PRESSED(KEY_USE));
         }
         if (isText) {
@@ -224,7 +235,7 @@ static void UpdateKeys(PlayState* play, Input* input, u32 mode) {
             } else if (PRESSED(KEY_PREV_GUN)) {
                 AttackNpcs_SwitchGun(-1);
             }
-        } else if (IS_ON("mouse_sword")) {
+        } else if (IS_ON("mouse_sword") && !(mode & MODE_PASSENGER)) {
             if (HELD(KEY_ATTACK)) {
                 Hold(input, BTN_B, PRESSED(KEY_ATTACK));
             }
@@ -232,7 +243,14 @@ static void UpdateKeys(PlayState* play, Input* input, u32 mode) {
                 Hold(input, BTN_Z, PRESSED(KEY_AIM));
             }
         }
-        if (HELD(KEY_WHEEL)) {
+        if (sHasNpcMod && HELD(KEY_EMOTE)) {
+            // L, and then B as well, opens the wheel with emotes. It closes when this key is let go.
+            sEmoteTime = PRESSED(KEY_EMOTE) ? 1 : MIN(sEmoteTime + 1, 10);
+            Hold(input, BTN_L, sEmoteTime == 1);
+            if (sEmoteTime == 2) {
+                Hold(input, BTN_B, true);
+            }
+        } else if (HELD(KEY_WHEEL)) {
             Hold(input, BTN_L, PRESSED(KEY_WHEEL));
         }
         if (sHasNpcMod && !isText && PRESSED(KEY_CALL)) {
@@ -389,7 +407,7 @@ RECOMP_HOOK("Play_Update") void Keys_BeforePlayUpdate(PlayState* play) {
         mode = AttackNpcs_GetMode();
         AttackNpcs_SetTriggers(triggers_get());
         sIsWheel = (mode & MODE_WHEEL) != 0;
-        if ((IS_ON("mouse_camera") && (mode & MODE_DRIVING)) || (sIsWheel && (sHeld & (1 << KEY_WHEEL)))) {
+        if ((IS_ON("mouse_camera") && (mode & MODE_DRIVING) && !(mode & MODE_AIMING)) || (sIsWheel && (sHeld & ((1 << KEY_WHEEL) | (1 << KEY_EMOTE))))) {
             f32 x;
             f32 y;
 

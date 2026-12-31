@@ -541,6 +541,7 @@ RECOMP_HOOK("Flags_SetClear") void Share_OnSetClear(PlayState* play, s32 room) {
 // ---- The Song of Time ----
 
 RECOMP_HOOK("Sram_SaveEndOfCycle") void Share_OnNewCycle(PlayState* play) {
+    Goods_OnNewCycle();
     if (!sIsReplaying) {
         sWantsCycle = false;
         World_FollowPeer(-1);
@@ -636,6 +637,7 @@ static void OnEvent(PlayState* play, u32* words, s32 size) {
 }
 
 void Share_Reset(void) {
+    Goods_OnNewArea();
     bzero(sGhosts, sizeof(sGhosts));
     bzero(sItems, sizeof(sItems));
     bzero(sKnown, sizeof(sKnown));

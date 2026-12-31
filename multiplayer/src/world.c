@@ -716,6 +716,25 @@ void World_WatchClock(void) {
     sLastTime = now;
 }
 
+// The same area from the start, at the same place
+static void Reload(PlayState* play, Player* player) {
+    Play_SetRespawnData(play, RESPAWN_MODE_DOWN, gSaveContext.save.entrance, play->roomCtx.curRoom.num,
+                        PLAYER_PARAMS(0xFF, PLAYER_START_MODE_B), &player->actor.world.pos, player->actor.shape.rot.y);
+    func_80169EFC(play);
+    gSaveContext.respawnFlag = -4; // Not hurt by a fall
+}
+
+s32 World_MakeAgain(PlayState* play, Player* player) {
+    if ((player == NULL) || Play_InCsMode(play) || (play->pauseCtx.state != PAUSE_STATE_OFF) ||
+        (play->csCtx.state != CS_STATE_IDLE) ||
+        (play->transitionTrigger != TRANS_TRIGGER_OFF) || (play->transitionMode != TRANS_MODE_OFF) ||
+        (gSaveContext.save.saveInfo.playerData.health <= 0) || (gSaveContext.minigameStatus == MINIGAME_STATUS_ACTIVE)) {
+        return false;
+    }
+    Reload(play, player);
+    return true;
+}
+
 // To another time, at the same place. The game makes the area again, because everyone is somewhere else then.
 static void Travel(PlayState* play, Player* player, s32 day, u16 time) {
     gSaveContext.save.time = time;
@@ -726,10 +745,7 @@ static void Travel(PlayState* play, Player* player, s32 day, u16 time) {
     }
     gSaveContext.save.isNight = (time >= CLOCK_TIME(18, 0)) || (time < CLOCK_TIME(6, 0));
     gSaveContext.timerStates[TIMER_ID_MOON_CRASH] = TIMER_STATE_OFF;
-    Play_SetRespawnData(play, RESPAWN_MODE_DOWN, gSaveContext.save.entrance, play->roomCtx.curRoom.num,
-                        PLAYER_PARAMS(0xFF, PLAYER_START_MODE_B), &player->actor.world.pos, player->actor.shape.rot.y);
-    func_80169EFC(play);
-    gSaveContext.respawnFlag = -4; // Not hurt by a fall
+    Reload(play, player);
     sLastTime = -1;
 }
 

@@ -2,6 +2,7 @@
 #include "guns.h"
 #include "gun_icons.h"
 #include "gun_wheel.h"
+#include "emotes.h"
 #include "recompconfig.h"
 
 // Tap L to take the guns out or put them away. Hold L for a wheel with all of them, like in GTA: point with the right stick, the
@@ -58,7 +59,7 @@ void GunWheel_SetMouse(f32 x, f32 y) {
     sMouse[1] = y;
 }
 
-static f32 GetPush(void) {
+f32 GunWheel_GetPush(void) {
     f32 x;
     f32 y;
 
@@ -105,7 +106,7 @@ s32 GunWheel_IsOpen(void) {
 
 // Neither the sticks nor the mouse may turn the camera or the aim then.
 s32 GunWheel_HoldsCamera(void) {
-    return GunWheel_IsOpen() || (sSettle > 0);
+    return GunWheel_IsOpen() || (sSettle > 0) || Emotes_HoldsCamera();
 }
 
 // The next or previous one in the order of the wheel, without the sword
@@ -118,7 +119,12 @@ s32 GunWheel_GetNext(s32 gun, s32 step) {
     return sOrder[slot];
 }
 
-static void Point(Input* input) {
+void GunWheel_StartPointing(void) {
+    sX = sY = 0.0f;
+}
+
+// Changes the slot when a stick or the mouse points at one, clockwise from the top. Returns whether it does.
+s32 GunWheel_Point(Input* input, s32 slots, s32 isStanding, s32* current) {
     f32 x;
     f32 y;
     f32 mouseX;
@@ -140,11 +146,11 @@ static void Point(Input* input) {
     } else if ((fabsf(mouseX) + fabsf(mouseY)) > 0.5f) {
         sX += mouseX * 0.02f;
         sY += mouseY * 0.02f;
-    } else if (sIsStanding && ((SQ(input->cur.stick_x) + SQ(input->cur.stick_y)) > SQ(28))) {
+    } else if (isStanding && ((SQ(input->cur.stick_x) + SQ(input->cur.stick_y)) > SQ(28))) {
         sX = input->cur.stick_x / 60.0f;
         sY = -input->cur.stick_y / 60.0f;
     } else {
-        return;
+        return false;
     }
     length = sqrtf(SQ(sX) + SQ(sY));
     if (length > 1.0f) {
@@ -153,15 +159,16 @@ static void Point(Input* input) {
     }
     if (length > 0.35f) {
         s16 angle = Math_Atan2S(sX, -sY); // 0 is up, clockwise
-        s32 slot = (((u16)angle + (0x8000 / SLOTS)) & 0xFFFF) / (0x10000 / SLOTS);
+        s32 slot = (((u16)angle + (0x8000 / slots)) & 0xFFFF) / (0x10000 / slots);
 
-        slot %= SLOTS;
-        if (slot != sSlot) {
-            sSlot = slot;
+        slot %= slots;
+        if (slot != *current) {
+            *current = slot;
             Audio_PlaySfx(NA_SE_SY_CURSOR);
         }
-        sHasPointed = true;
+        return true;
     }
+    return false;
 }
 
 WheelAction GunWheel_Update(PlayState* play, s32 canUse, s32 current, s32* pick) {
@@ -173,7 +180,7 @@ WheelAction GunWheel_Update(PlayState* play, s32 canUse, s32 current, s32* pick)
     f32 stickY;
     s32 i;
 
-    sPushTime = (GetPush() > STICK_RESTS) ? MIN(sPushTime + 1, 100) : 0;
+    sPushTime = (GunWheel_GetPush() > STICK_RESTS) ? MIN(sPushTime + 1, 100) : 0;
     if (isHeld) {
         if (CHECK_BTN_ALL(sPressed, BTN_L)) {
             sHeld = 1;
@@ -187,7 +194,7 @@ WheelAction GunWheel_Update(PlayState* play, s32 canUse, s32 current, s32* pick)
         } else if (sHeld > 0) {
             sHeld++;
             sWasPushed &= sPushTime > 0;
-            if ((sHeld < HOLD_FRAMES) && (GetMode() != 2) && !sWasPushed && (GetPush() > STICK_POINTS)) {
+            if ((sHeld < HOLD_FRAMES) && (GetMode() != 2) && !sWasPushed && (GunWheel_GetPush() > STICK_POINTS)) {
                 sHeld = HOLD_FRAMES; // Already pointing, so it opens right away.
             }
             sIsUsed |= (GetMode() == 2) && (sHeld >= HOLD_FRAMES); // No wheel
@@ -235,14 +242,14 @@ WheelAction GunWheel_Update(PlayState* play, s32 canUse, s32 current, s32* pick)
         s32 isLeft = sIsStanding && ((SQ(input->cur.stick_x) + SQ(input->cur.stick_y)) > SQ(20));
 
         sSettle--;
-        if (!canUse || (!isLeft && (GetPush() < STICK_RESTS))) {
+        if (!canUse || (!isLeft && (GunWheel_GetPush() < STICK_RESTS))) {
             sSettle = 0;
         } else if (isLeft) {
             input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
         }
     }
     if ((sHeld >= HOLD_FRAMES) && !sIsUsed) {
-        Point(input);
+        sHasPointed |= GunWheel_Point(input, SLOTS, sIsStanding, &sSlot);
         if (sIsStanding) {
             input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
         }
@@ -344,7 +351,7 @@ RECOMP_HOOK_RETURN("Camera_Update") void GunWheel_AfterCamera(void) {
     View_LookAt(&camera->play->view, &eye, &camera->at, &camera->up);
 }
 
-static void FillDisc(PlayState* play, f32 x, f32 y, f32 radius, s32 r, s32 g, s32 b, s32 a) {
+void GunWheel_FillDisc(PlayState* play, f32 x, f32 y, f32 radius, s32 r, s32 g, s32 b, s32 a) {
     s32 row;
     s32 rows = (s32)radius;
 
@@ -382,9 +389,9 @@ void GunWheel_Draw(PlayState* play, const s16* ammo) {
 
         gDPSetCombineMode(OVERLAY_DISP++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
         if (sGrow[i] > 0.0f) {
-            FillDisc(play, x, y, radius + 2.0f, 255, 205, 80, (s32)(alpha * sGrow[i]));
+            GunWheel_FillDisc(play, x, y, radius + 2.0f, 255, 205, 80, (s32)(alpha * sGrow[i]));
         }
-        FillDisc(play, x, y, radius, 18 + (s32)(34.0f * sGrow[i]), 20 + (s32)(26.0f * sGrow[i]), 30 + (s32)(6.0f * sGrow[i]),
+        GunWheel_FillDisc(play, x, y, radius, 18 + (s32)(34.0f * sGrow[i]), 20 + (s32)(26.0f * sGrow[i]), 30 + (s32)(6.0f * sGrow[i]),
                  (alpha * 225) / 255);
     }
     for (i = 0; i < SLOTS; i++) {
@@ -436,7 +443,7 @@ void GunWheel_Draw(PlayState* play, const s16* ammo) {
         // Three small yellow buttons as on the controller, and the one that has this gun is lit.
         s32 isIt = GunWheel_GetQuick(i) == sOrder[sSlot];
 
-        FillDisc(play, CENTER_X - 11 + (i * 11), CENTER_Y + 16 + ((i == 1) ? 6 : 0), 4.5f, isIt ? 255 : 90, isIt ? 210 : 80,
+        GunWheel_FillDisc(play, CENTER_X - 11 + (i * 11), CENTER_Y + 16 + ((i == 1) ? 6 : 0), 4.5f, isIt ? 255 : 90, isIt ? 210 : 80,
                  isIt ? 40 : 40, isIt ? alpha : (alpha / 2));
     }
     gDPPipeSync(OVERLAY_DISP++);

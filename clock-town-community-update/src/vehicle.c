@@ -54,7 +54,6 @@ static VehicleSpec sSpecs[VEHICLE_TYPES] = {
 #define ROCKET_FRAMES 5       // Between two rockets
 #define ROCKET_REFILL_FRAMES 9 // For each new one
 #define MAX_BLASTS 6
-#define HELI_PIVOT 74.0f // The height of the rotor that it hangs from
 #define HELI_HEIGHT 96.0f
 #define HELI_LOW 60.0f // Below this height the ground counts, for example for loading zones
 
@@ -133,12 +132,21 @@ static u8 sIsTheirs; // The other player's one is being drawn.
 
 // While riding along with another player, sVehicle is a copy of theirs, sDriving is also set, and our own one waits here.
 static s32 sRide; // Whose it is, plus 1
+static s32 sIsDrawingShooter;
+static s32 sDoor; // Behind the gun in one of a helicopter's doors: DOOR_LEFT or DOOR_RIGHT
+static s32 sContinueDoor;
+static f32 sDoorYaw; // Where he aims, which stays the same while the helicopter turns
+static f32 sDoorPitch;
+static DoorGun sDoorGun; // The same, as seen from the door
+static s16 sDoorWait;
 static Vehicle sParked;
 static s32 sContinueRide; // Get back in after the area has changed
 static s32 sRideTimer;
 static s32 sHasDriver; // The owner can get out first, and then his vehicle just stands there with the passenger in it.
 static s32 sRideAge;   // How long ago we heard about it, while he is in this area
 static u8 sIsPassenger; // The one being drawn is a passenger.
+static u8 sDrawnDoor;
+static DoorGun sDrawnGun;
 static f32 sGas;
 
 typedef struct {
@@ -151,9 +159,20 @@ typedef struct {
     f32 squat;
     f32 pegStand;
     f32 gas;
-    s32 riding;  // Along with this player, plus 1
+    s32 riding;  // Along with this player, plus 1. From RIDE_DOOR on it's which door, and then the feet and pegStand
+                 // are where the gun points.
     s32 leaving; // Where to, plus 1
 } VehicleState;
+
+#define RIDE_DRIVER(riding) ((riding) & 0xF)
+#define RIDE_DOOR(riding) (((riding) >> 4) & 3)
+#define DOOR_LEFT 1
+#define DOOR_RIGHT 2
+#define DOOR_SIDE(door) (((door) == DOOR_LEFT) ? 1 : -1) // Of the helicopter, positive is left
+#define DOOR_YAW_MAX 0x3000 // The body of the helicopter is in the way further on.
+#define DOOR_PITCH_UP -0x1400
+#define DOOR_PITCH_DOWN 0x2C00
+#define HELI_JUMP 45.0f // Getting out above this height is a jump.
 
 static VehicleState sAllTheirs[LINK_PEERS];
 #define sTheirs sAllTheirs[gLinkPeer]
@@ -179,6 +198,8 @@ static ColliderCylinderInit sAttackInit = {
 extern PlayerAnimationHeader gPlayerAnim_link_uma_wait_1;
 extern PlayerAnimationHeader gPlayerAnim_link_uma_anim_fastrun;
 extern Gfx gCircleShadowDL[];
+extern Gfx* gPlayerLeftHandClosedDLs[];
+extern Gfx* gPlayerRightHandClosedDLs[];
 
 // These belong to the player's own code.
 void func_8082DC38(Player* player);
@@ -215,6 +236,46 @@ s32 Vehicle_IsPassenger(void) {
     return sRide != 0;
 }
 
+s32 Vehicle_IsGunner(void) {
+    return sDriving && (sRide != 0) && (sDoor != 0);
+}
+
+static s32 IsHeli(void);
+
+s32 Vehicle_IsShooter(void) {
+    return sDriving && (sRide != 0) && (sDoor == 0) && !sLeaving && !sIsRagdoll && !IsHeli();
+}
+
+Player* Vehicle_GetShootersDriver(void) {
+    return (Vehicle_IsShooter() && sHasDriver) ? Link_GetFriend(sRide - 1) : NULL;
+}
+
+void Vehicle_GetVelocity(Vec3f* velocity) {
+    *velocity = sVehicle.body.velocity;
+}
+
+// While he sits
+void Vehicle_GetShoulder(Player* player, Vec3f* pos) {
+    f32 height = ((sVehicle.type == VEHICLE_BIKE) ? 47.0f : 34.0f) + ((player->transformation == PLAYER_FORM_HUMAN) ? 0.0f : 9.0f);
+    Vec3f* up = &sVehicle.body.up;
+
+    pos->x = player->actor.world.pos.x + (up->x * height);
+    pos->y = player->actor.world.pos.y + (up->y * height);
+    pos->z = player->actor.world.pos.z + (up->z * height);
+}
+
+f32 Vehicle_GetCameraLift(void) {
+    return (sVehicle.type == VEHICLE_BIKE) ? 4.0f : 22.0f;
+}
+
+s32 Vehicle_IsDrawingShooter(void) {
+    return sIsDrawingShooter;
+}
+
+s32 Vehicle_IsFriendGunner(s32 peer) {
+    return RIDE_DOOR(sAllTheirs[peer].riding) != 0;
+}
+
 // The one that our own player is in
 static s32 IsOurs(void) {
     return (sRide != 0) ? (sIsTheirs && (gLinkPeer == (sRide - 1))) : !sIsTheirs;
@@ -224,9 +285,9 @@ s32 Vehicle_IsTogether(s32 peer) {
     s32 us = Link_GetUs();
 
     if (sRide != 0) {
-        return (sRide == (peer + 1)) || (sAllTheirs[peer].riding == sRide);
+        return (sRide == (peer + 1)) || (RIDE_DRIVER(sAllTheirs[peer].riding) == sRide);
     }
-    return sDriving && (sAllTheirs[peer].riding == (us + 1));
+    return sDriving && (RIDE_DRIVER(sAllTheirs[peer].riding) == (us + 1));
 }
 
 s32 Vehicle_IsAttack(Collider* attack) {
@@ -429,7 +490,7 @@ static void StopDriving(PlayState* play, Player* player) {
     VehicleSpec* spec = &sSpecs[sVehicle.type];
     Vec3f from;
     Vec3f best;
-    s32 side = (sRide != 0) ? -1 : 1;
+    s32 side = (sRide == 0) ? 1 : (sDoor != 0) ? DOOR_SIDE(sDoor) : -1;
     s32 i;
 
     if (IsHeli() && (GetHeight() > HELI_LOW) && (sVehicle.floorPoly != NULL)) {
@@ -1039,10 +1100,22 @@ static void SetBodyMatrix(void) {
     Matrix_Put(&mtx);
 }
 
+// The same for a seat. Those in the doors of a helicopter face outwards.
+static void SetSeatMatrix(s32 door) {
+    SetBodyMatrix();
+    if (door != 0) {
+        Matrix_RotateYS(DOOR_SIDE(door) * 0x4000, MTXMODE_APPLY);
+    }
+}
+
 // Where the player's position is when he sits in it. The riding animations are made for a saddle 27 units above that.
-static void GetSeat(s32 isPassenger, Vec3f* seat) {
+static void GetSeat(s32 isPassenger, s32 door, Vec3f* seat) {
     *seat = sSpecs[sVehicle.type].seat;
-    if (isPassenger) {
+    if (isPassenger && (door != 0)) {
+        seat->x = 0.0f;
+        seat->y = 18.5f;
+        seat->z = 20.5f;
+    } else if (isPassenger) {
         if (sVehicle.type == VEHICLE_BIKE) {
             seat->y += 3.0f;
             seat->z -= 11.0f;
@@ -1059,7 +1132,10 @@ static void PlacePlayer(PlayState* play, Player* player) {
     Vec3f pos;
     MtxF mtx;
 
-    GetSeat(sRide != 0, &seat);
+    s32 door = (sRide != 0) ? sDoor : 0;
+    s16 yaw = sVehicle.yaw + ((door != 0) ? (DOOR_SIDE(door) * 0x4000) : 0);
+
+    GetSeat(sRide != 0, door, &seat);
     sFeet += ((sVehicle.body.feetDown ? 1.0f : 0.0f) - sFeet) * 0.3f;
     sSquat = sFeet * VehiclePose_GetShortness(player->transformation) * 2.5f;
     if (sRide != 0) {
@@ -1068,7 +1144,7 @@ static void PlacePlayer(PlayState* play, Player* player) {
     }
 
     Matrix_Push();
-    SetBodyMatrix();
+    SetSeatMatrix(door);
     Matrix_MultVec3f(&seat, &pos);
     Matrix_Get(&mtx);
     Matrix_Pop();
@@ -1082,8 +1158,8 @@ static void PlacePlayer(PlayState* play, Player* player) {
     // The player's own update starts from here, and checks for walls on the way to the current position. If this stayed
     // where the ride began, getting off would pull the player back there.
     actor->home.pos = actor->world.pos;
-    actor->world.rot.y = sVehicle.yaw;
-    player->yaw = sVehicle.yaw;
+    actor->world.rot.y = yaw;
+    player->yaw = yaw;
     player->fallStartHeight = sVehicle.pos.y;
     actor->floorPoly = sVehicle.floorPoly;
     actor->floorBgId = sVehicle.floorBgId;
@@ -1121,8 +1197,15 @@ static s32 GetWall(void* arg, Vec3f* from, Vec3f* to, Vec3f* hit, Vec3f* normal)
     return true;
 }
 
+static void SetGunnerPose(RiderPose* pose, const DoorGun* gun) {
+    pose->isGunner = true;
+    pose->aimYaw = BINANG_TO_RAD(gun->yaw);
+    pose->aimPitch = BINANG_TO_RAD(gun->pitch);
+}
+
 // Throws the rider out, with the speed from just before the crash.
 static void FallOff(PlayState* play, Player* player) {
+    s32 door = (sRide != 0) ? sDoor : 0;
     VehicleBody* body = &sVehicle.body;
     VehicleBody seatBody;
     Vec3s joints[POSE_JOINT_COUNT];
@@ -1138,10 +1221,22 @@ static void FallOff(PlayState* play, Player* player) {
     pose.form = player->transformation;
     pose.steer = body->steer;
     pose.lean = body->lean;
+    if (door != 0) {
+        SetGunnerPose(&pose, &sDoorGun);
+    }
     VehiclePose_Get(&pose, joints, NULL);
 
     seatBody = *body;
-    if (IsHeli()) {
+    if (door != 0) {
+        f32 side = DOOR_SIDE(door);
+
+        seatBody.forward.x = body->left.x * side;
+        seatBody.forward.y = body->left.y * side;
+        seatBody.forward.z = body->left.z * side;
+        seatBody.left.x = body->forward.x * -side;
+        seatBody.left.y = body->forward.y * -side;
+        seatBody.left.z = body->forward.z * -side;
+    } else if (IsHeli()) {
         Vec3f offset;
 
         GetPoseOffset(&offset);
@@ -1151,10 +1246,12 @@ static void FallOff(PlayState* play, Player* player) {
     }
 
     if (IsHeli() && sIsBailingOut) {
-        // Out of the door on the left
-        velocity.x += body->left.x * 9.0f;
+        // Out of the door on the left, or the one he sits in
+        f32 push = (door == DOOR_RIGHT) ? -9.0f : 9.0f;
+
+        velocity.x += body->left.x * push;
         velocity.y += 2.0f;
-        velocity.z += body->left.z * 9.0f;
+        velocity.z += body->left.z * push;
         tumble = 0.05f;
     } else if ((sVehicle.type == VEHICLE_BIKE) && (body->forward.y > 0.5f)) {
         // Off the back after a wheelie that went too far
@@ -1181,7 +1278,7 @@ static void FallOff(PlayState* play, Player* player) {
     body->stuckTime = 0;
     Player_AnimSfx_PlayVoice(player, NA_SE_VO_LI_FALL_L);
     PlaceRagdoll(player);
-    if (IsHeli()) {
+    if (IsHeli() && (sRide == 0)) {
         // Nobody flies it anymore.
         sVehicle.exists = false;
         Army_DropHelicopter(play, &sVehicle.pos, &body->velocity, sVehicle.yaw, sHeliIsArmy);
@@ -1288,9 +1385,7 @@ static void Ragdoll_PlayerUpdate(Actor* thisx, PlayState* play) {
         return;
     }
 
-    Carve_BeginNear(play, &sRagdoll.pos[0], NEAR_RANGE);
     Ragdoll_Update(&sRagdoll, GetGround, GetWall, &arg);
-    Carve_EndNear(play);
     PlaceRagdoll(player);
     DECR(sRagdollHitTimer);
     if ((sRagdoll.impact > 5.0f) && (sRagdollHitTimer == 0)) {
@@ -1337,7 +1432,8 @@ static void UpdateSounds(PlayState* play, Player* player, DriveInput* input) {
         if ((sLeaveTime < 12) && (sSoundFade > 0) && (sVehicle.rotor > 0.05f)) {
             // Works harder when it has to climb
             Army_PlayRotor(play, &sVehicle.pos, NULL, &player->actor.projectedPos,
-                           (0.25f + (sVehicle.rotor * 0.72f) + CLAMP(sVehicle.body.velocity.y * 0.01f, -0.05f, 0.09f)) * (sHeliIsArmy ? 0.92f : 1.0f),
+                           (0.25f + (sVehicle.rotor * 0.72f) + CLAMP(sVehicle.body.velocity.y * 0.01f, -0.05f, 0.09f)) *
+                               (((sRide != 0) ? sAllTheirs[sRide - 1].isArmy : sHeliIsArmy) ? 0.92f : 1.0f),
                            0.5f * MIN(sVehicle.rotor * 1.5f, 1.0f) * (1.0f - (sLeaveTime * 0.08f)));
         }
         return;
@@ -1400,7 +1496,7 @@ static void UpdateLook(f32 basePitch) {
     }
     x = CLAMP(x + sMouseLook[0], -1.0f, 1.0f);
     y = CLAMP(y + sMouseLook[1], -1.0f, 1.0f);
-    if (IsMenuOpen()) {
+    if (IsMenuOpen() || Guns_AreAimed()) {
         x = y = 0.0f;
     }
     sMouseLook[0] = sMouseLook[1] = 0.0f;
@@ -1654,20 +1750,29 @@ static void UpdateArrival(PlayState* play, Player* player, s32 isSteering) {
 
 // ---- Riding along ----
 
-static s32 CanRide(PlayState* play, s32 peer) {
+// Returns which seat is free: 0 next to or behind the driver, or one of a helicopter's doors. Below 0 there is none.
+static s32 FindSeat(PlayState* play, s32 peer, s32 door) {
     VehicleState* driver = &sAllTheirs[peer];
+    s32 isHeli = driver->vehicle.type == VEHICLE_HELI;
+    s32 taken = 0;
     s32 i;
 
-    if (!driver->vehicle.exists || !driver->driving || (driver->vehicle.type == VEHICLE_HELI) || (driver->leaving != 0) ||
+    if (!driver->vehicle.exists || !driver->driving || (driver->leaving != 0) ||
         (driver->vehicle.sceneId != play->sceneId)) {
-        return false;
+        return -1;
     }
     for (i = 0; i < LINK_PEERS; i++) {
-        if (sAllTheirs[i].riding == (peer + 1)) {
-            return false; // There is only one other seat.
+        if (RIDE_DRIVER(sAllTheirs[i].riding) == (peer + 1)) {
+            taken |= 1 << RIDE_DOOR(sAllTheirs[i].riding);
         }
     }
-    return true;
+    if (!isHeli) {
+        return (taken == 0) ? 0 : -1; // There is only one other seat.
+    }
+    if (taken & (1 << door)) {
+        door = (door == DOOR_LEFT) ? DOOR_RIGHT : DOOR_LEFT;
+    }
+    return (taken & (1 << door)) ? -1 : door;
 }
 
 static void CopyDriver(PlayState* play, Player* player) {
@@ -1689,20 +1794,29 @@ static void TakeNextRide(void) {
     }
 }
 
-static void StartRiding(PlayState* play, Player* player, s32 peer, s32 isArriving) {
+static void StartRiding(PlayState* play, Player* player, s32 peer, s32 door, s32 isArriving) {
     sParked = sVehicle;
     sRide = peer + 1;
+    sDoor = door;
     sContinueRide = 0;
     sHasDriver = true;
     sRideAge = 0;
     CopyDriver(play, player);
     StartDriving(play, player, isArriving);
+    if (door != 0) {
+        sDoorYaw = (s16)(sVehicle.yaw + (DOOR_SIDE(door) * 0x4000));
+        sDoorPitch = 0x600;
+        sDoorGun.yaw = 0;
+        sDoorGun.pitch = 0x600;
+        sDoorWait = 6;
+    }
 }
 
 static void EndRide(void) {
     TakeNextRide();
     sVehicle = sParked;
     sRide = 0;
+    sDoor = 0;
 }
 
 static void StopRiding(PlayState* play, Player* player) {
@@ -1721,6 +1835,103 @@ static void FollowOut(PlayState* play, Player* player, s32 entrance) {
     }
     sLeaving = true;
     sContinueRide = sRide;
+    sContinueDoor = sDoor;
+}
+
+// A point on the gun, from the pin it turns on, to where that is as seen from the door
+static void GetOnDoorGun(f32 y, f32 z, Vec3f* pos) {
+    f32 out = (y * Math_SinS(sDoorGun.pitch)) + (z * Math_CosS(sDoorGun.pitch));
+
+    pos->x = out * Math_SinS(sDoorGun.yaw);
+    pos->y = DOOR_GUN_HEIGHT + (y * Math_CosS(sDoorGun.pitch)) - (z * Math_SinS(sDoorGun.pitch));
+    pos->z = DOOR_GUN_OUT + (out * Math_CosS(sDoorGun.yaw));
+}
+
+static void GetDoorDir(Vec3f* dir) {
+    s16 yaw = (s16)(s32)sDoorYaw;
+    s16 pitch = (s16)(s32)sDoorPitch;
+
+    dir->x = Math_SinS(yaw) * Math_CosS(pitch);
+    dir->y = -Math_SinS(pitch);
+    dir->z = Math_CosS(yaw) * Math_CosS(pitch);
+}
+
+// He sees it with his own eyes, because from any further back the helicopter itself would be in the way.
+static void UpdateGunner(PlayState* play, Player* player) {
+    static s32 sShakeSide = 1;
+    Input* pad = CONTROLLER1(&play->state);
+    VehicleBody* body = &sVehicle.body;
+    f32 side = DOOR_SIDE(sDoor);
+    f32 yaw;
+    f32 pitch;
+    f32 stickX;
+    f32 stickY;
+    f32 out;
+    f32 left;
+    s32 isHeld;
+    s32 isStopped;
+    DoorGun gun;
+    Vec3f dir;
+    Vec3f local;
+    Vec3f eye;
+    Vec3f at;
+    Vec3f muzzle;
+
+    sMouseLook[0] = sMouseLook[1] = 0.0f;
+    Guns_ReadAim(&yaw, &pitch);
+    sDoorYaw += yaw;
+    if (sDoorYaw > 32767.0f) {
+        sDoorYaw -= 65536.0f;
+    } else if (sDoorYaw < -32768.0f) {
+        sDoorYaw += 65536.0f;
+    }
+    sDoorPitch = CLAMP(sDoorPitch + pitch, -14000.0f, 14000.0f);
+
+    // Only as far as the gun can turn in the door
+    GetDoorDir(&dir);
+    out = ((dir.x * body->left.x) + (dir.y * body->left.y) + (dir.z * body->left.z)) * side;
+    left = ((dir.x * body->forward.x) + (dir.y * body->forward.y) + (dir.z * body->forward.z)) * -side;
+    gun.yaw = Math_Atan2S(left, out);
+    gun.pitch = -Math_Atan2S((dir.x * body->up.x) + (dir.y * body->up.y) + (dir.z * body->up.z), sqrtf(SQ(out) + SQ(left)));
+    sDoorGun.yaw = CLAMP(gun.yaw, -DOOR_YAW_MAX, DOOR_YAW_MAX);
+    sDoorGun.pitch = CLAMP(gun.pitch, DOOR_PITCH_UP, DOOR_PITCH_DOWN);
+    isStopped = (sDoorGun.yaw != gun.yaw) || (sDoorGun.pitch != gun.pitch);
+
+    Matrix_Push();
+    SetSeatMatrix(sDoor);
+    GetOnDoorGun(9.0f, -10.0f, &local);
+    local.z = MAX(local.z, 25.5f); // Not inside
+    Matrix_MultVec3f(&local, &eye);
+    GetOnDoorGun(1.6f, 10.5f, &local);
+    Matrix_MultVec3f(&local, &muzzle);
+    if (isStopped) {
+        GetOnDoorGun(0.0f, 0.0f, &local);
+        Matrix_MultVec3f(&local, &at);
+        GetOnDoorGun(0.0f, 1.0f, &local);
+        Matrix_MultVec3f(&local, &dir);
+        Math_Vec3f_Diff(&dir, &at, &dir);
+        sDoorYaw = Math_Atan2S(dir.x, dir.z);
+        sDoorPitch = -Math_Atan2S(dir.y, sqrtf(SQ(dir.x) + SQ(dir.z)));
+        GetDoorDir(&dir);
+    }
+    Matrix_Pop();
+
+    // Without the analog camera setting, the right stick also presses the C buttons.
+    sTriggerAge = MIN(sTriggerAge + 1, 4);
+    ReadCameraStick(&stickX, &stickY);
+    isHeld = (GetTrigger(1, CHECK_BTN_ALL(pad->cur.button, BTN_R)) > 0.3f) ||
+             (CHECK_BTN_ALL(pad->cur.button, BTN_CRIGHT) && (fabsf(stickX) < 0.3f) && (fabsf(stickY) < 0.3f));
+    DECR(sDoorWait);
+    if (isHeld && (sDoorWait == 0) && !IsMenuOpen() && IsSafeToAttack(play, player)) {
+        sDoorWait = 2; // Ten a second, like those of the guards
+        sShakeSide = -sShakeSide;
+        Guns_FireDoorGun(play, player, &eye, &dir, &muzzle);
+        eye.y += sShakeSide * 0.35f;
+    }
+    at.x = eye.x + (dir.x * 40.0f);
+    at.y = eye.y + (dir.y * 40.0f);
+    at.z = eye.z + (dir.z * 40.0f);
+    ModCamera_Set(play, &at, &eye, 62.0f);
 }
 
 static void Passenger_Update(PlayState* play, Player* player) {
@@ -1749,6 +1960,15 @@ static void Passenger_Update(PlayState* play, Player* player) {
         StopRiding(play, player);
         return;
     }
+    if (IsHeli() && !isHere && (sHasDriver || (GetHeight() > HELI_JUMP)) && (driver->isRagdoll || (GetHeight() > HELI_JUMP))) {
+        // The pilot jumped out or crashed, or is gone.
+        sCrashVelocity = sVehicle.body.velocity;
+        sIsBailingOut = true;
+        PlacePlayer(play, player);
+        FallOff(play, player);
+        EndRide();
+        return;
+    }
     // Together with the driver, when an explosion throws it over, or when his own health runs out
     isBroken = isHere && ((sHasDriver && driver->isRagdoll) || (!driver->driving && driver->vehicle.body.riderless));
     if (sVehicle.crashed || isBroken) {
@@ -1764,7 +1984,7 @@ static void Passenger_Update(PlayState* play, Player* player) {
         return;
     }
     for (i = 0; i < Link_GetUs(); i++) {
-        isHere = isHere && (sAllTheirs[i].riding != sRide); // Someone else was just before him.
+        isHere = isHere && (sAllTheirs[i].riding != (sRide | (sDoor << 4))); // Someone else was just before him.
     }
     // When the owner is somewhere else, it stays where he left it.
     sRideAge = (Link_GetFriend(sRide - 1) != NULL) ? (sRideAge + 1) : 0;
@@ -1782,6 +2002,14 @@ static void Passenger_Update(PlayState* play, Player* player) {
         FollowOut(play, player, driver->leaving - 1);
     } else if (CHECK_BTN_ALL(pad->press.button, BTN_CLEFT) && !IsTextOpen(play) && !func_8082DA90(play)) {
         Actor_PlaySfx(&player->actor, NA_SE_EV_IRON_DOOR_OPEN);
+        if (IsHeli() && (GetHeight() > HELI_JUMP)) {
+            sIsBailingOut = true;
+            sCrashVelocity = sVehicle.body.velocity;
+            PlacePlayer(play, player);
+            FallOff(play, player);
+            EndRide();
+            return;
+        }
         StopRiding(play, player);
         return;
     }
@@ -1789,12 +2017,17 @@ static void Passenger_Update(PlayState* play, Player* player) {
     if (sHasDriver) {
         UpdateSounds(play, player, &input);
     }
+    if (sDoor != 0) {
+        UpdateGunner(play, player);
+        return;
+    }
     UpdateChaseCamera(play, CHECK_BTN_ALL(pad->cur.button, BTN_B));
 }
 
 // Gets in with someone who is driving. Returns whether he did.
 static s32 TryRide(PlayState* play, Player* player) {
     Input* pad = CONTROLLER1(&play->state);
+    s32 door;
     s32 i;
 
     if (sContinueRide != 0) {
@@ -1806,10 +2039,10 @@ static s32 TryRide(PlayState* play, Player* player) {
 
         if (++sRideTimer > 300) {
             sContinueRide = 0;
-        } else if (CanRide(play, sContinueRide - 1) && ((isWalking && isIdle) || IsPlayerReady(play, player))) {
+        } else if (((door = FindSeat(play, sContinueRide - 1, sContinueDoor)) >= 0) && ((isWalking && isIdle) || IsPlayerReady(play, player))) {
             func_8085B384(player, play); // Don't walk
             player->csAction = PLAYER_CSACTION_NONE;
-            StartRiding(play, player, sContinueRide - 1, true);
+            StartRiding(play, player, sContinueRide - 1, door, true);
             SkipWalkingIn(play);
             ModCamera_Start(play);
             return true;
@@ -1823,13 +2056,17 @@ static s32 TryRide(PlayState* play, Player* player) {
         Vehicle* vehicle = &sAllTheirs[i].vehicle;
         f32 dist = Math_Vec3f_DistXZ(&player->actor.world.pos, &vehicle->pos);
 
+        // The door on his side
+        door = (((player->actor.world.pos.x - vehicle->pos.x) * vehicle->body.left.x) +
+                ((player->actor.world.pos.z - vehicle->pos.z) * vehicle->body.left.z)) > 0.0f ? DOOR_LEFT : DOOR_RIGHT;
+        door = FindSeat(play, i, door);
         // A little further than for one that is parked, because it moves.
-        if (CanRide(play, i) && (fabsf(player->actor.world.pos.y - vehicle->pos.y) < 40.0f) &&
+        if ((door >= 0) && (fabsf(player->actor.world.pos.y - vehicle->pos.y) < 40.0f) &&
             (dist < (sSpecs[vehicle->type].sideDist + 40.0f)) &&
             // In a busy town there is always someone to talk to as well.
             ((player->talkActor == NULL) || (dist < player->talkActor->xzDistToPlayer) || (dist < sSpecs[vehicle->type].sideDist))) {
             player->talkActor = NULL;
-            StartRiding(play, player, i, false);
+            StartRiding(play, player, i, door, false);
             return true;
         }
     }
@@ -1896,7 +2133,7 @@ static void Vehicle_PlayerUpdate(Actor* thisx, PlayState* play) {
     } else if (!IsTextOpen(play) && (play->transitionTrigger != TRANS_TRIGGER_START)) {
         if (CHECK_BTN_ALL(pad->press.button, BTN_CLEFT) && !func_8082DA90(play) && (sEntranceShot == 0)) {
             Actor_PlaySfx(thisx, NA_SE_EV_IRON_DOOR_OPEN);
-            if (IsHeli() && (GetHeight() > 45.0f)) {
+            if (IsHeli() && (GetHeight() > HELI_JUMP)) {
                 sIsBailingOut = true;
                 sCrashVelocity = sVehicle.body.velocity;
                 FallOff(play, player);
@@ -2013,8 +2250,71 @@ static void DrawPosed(Player* player, PlayState* play) {
     player->stateFlags3 = flags;
 }
 
+// His arms and legs, for when the camera is where his eyes are
+static void DrawOnlyLimbs(Player* player, PlayState* play) {
+    static const u8 sHiddenLimbs[] = { PLAYER_LIMB_WAIST - 1, PLAYER_LIMB_HEAD - 1,   PLAYER_LIMB_HAT - 1,
+                                       PLAYER_LIMB_COLLAR - 1, PLAYER_LIMB_SHEATH - 1, PLAYER_LIMB_TORSO - 1,
+                                       // These would fill half of the view.
+                                       PLAYER_LIMB_LEFT_SHOULDER - 1, PLAYER_LIMB_RIGHT_SHOULDER - 1 };
+    static Gfx sNothing[] = { gsSPEndDisplayList() };
+    LodLimb* limbs[ARRAY_COUNT(sHiddenLimbs)]; // Drawing him leaves another object selected, so they can't be looked up again.
+    Gfx* models[ARRAY_COUNT(sHiddenLimbs)][2];
+    u8 mask = player->currentMask;
+    s32 i;
+    s32 k;
+
+    for (i = 0; i < ARRAY_COUNT(sHiddenLimbs); i++) {
+        LodLimb* limb = Lib_SegmentedToVirtual(player->skelAnime.skeleton[sHiddenLimbs[i]]);
+
+        limbs[i] = limb;
+        models[i][0] = limb->dLists[0];
+        models[i][1] = limb->dLists[1];
+        // Those without a model have to stay that way, and the others have to keep one: that's how the game counts the matrices.
+        for (k = 0; k < 2; k++) {
+            if (limb->dLists[k] != NULL) {
+                limb->dLists[k] = sNothing;
+            }
+        }
+    }
+    player->currentMask = PLAYER_MASK_NONE;
+    DrawPosed(player, play);
+    player->currentMask = mask;
+    for (i = 0; i < ARRAY_COUNT(sHiddenLimbs); i++) {
+        limbs[i]->dLists[0] = models[i][0];
+        limbs[i]->dLists[1] = models[i][1];
+    }
+}
+
+// Both hands are around the grips, so whatever he held before isn't there.
+static void DrawGunner(Player* player, PlayState* play, s32 isOwn) {
+    static Gfx* sNothing[4]; // For both levels of detail
+    u8 leftType = player->leftHandType;
+    u8 rightType = player->rightHandType;
+    Gfx** left = player->leftHandDLists;
+    Gfx** right = player->rightHandDLists;
+    Gfx** sheath = player->sheathDLists;
+
+    player->leftHandType = PLAYER_MODELTYPE_LH_CLOSED;
+    player->rightHandType = PLAYER_MODELTYPE_RH_CLOSED;
+    player->leftHandDLists = &gPlayerLeftHandClosedDLs[2 * player->transformation];
+    player->rightHandDLists = &gPlayerRightHandClosedDLs[2 * player->transformation];
+    if (isOwn) {
+        player->sheathDLists = sNothing;
+        DrawOnlyLimbs(player, play);
+    } else {
+        DrawPosed(player, play);
+    }
+    player->leftHandType = leftType;
+    player->rightHandType = rightType;
+    player->leftHandDLists = left;
+    player->rightHandDLists = right;
+    player->sheathDLists = sheath;
+}
+
 // Draws Link sitting in the seat, whatever his current animation is.
 static void Rider_Draw(Actor* thisx, PlayState* play) {
+    s32 isOwn = (sRide != 0) && !sIsTheirs && !sIsPassenger; // Our own Link, as a passenger
+    s32 door = sIsPassenger ? sDrawnDoor : (isOwn ? sDoor : 0);
     Player* player = (Player*)thisx;
     f32 speed = thisx->speed;
     Vec3f zero = { 0.0f, 0.0f, 0.0f };
@@ -2036,8 +2336,8 @@ static void Rider_Draw(Actor* thisx, PlayState* play) {
     // Where the player is on the vehicle
     Matrix_MultVec3f(&zero, &pos);
     Matrix_Push();
-    SetBodyMatrix();
-    if (IsHeli()) {
+    SetSeatMatrix(door);
+    if (IsHeli() && (door == 0)) {
         Vec3f offset;
 
         GetPoseOffset(&offset);
@@ -2054,6 +2354,10 @@ static void Rider_Draw(Actor* thisx, PlayState* play) {
     }
 
     // Standing on the pegs during jumps
+    pose.isGunner = false;
+    if (door != 0) {
+        SetGunnerPose(&pose, isOwn ? &sDoorGun : &sDrawnGun);
+    }
     pose.isPassenger = sIsPassenger || ((sRide != 0) && !sIsTheirs);
     pose.isAlone = pose.isPassenger && (sIsPassenger ? !sDriving : !sHasDriver);
     if (!sIsPassenger) {
@@ -2081,7 +2385,13 @@ static void Rider_Draw(Actor* thisx, PlayState* play) {
     if (sDriving && (IsOurs() || ((sRide != 0) && !sIsTheirs))) {
         FocusView_Begin(play);
     }
-    DrawPosed(player, play);
+    if (door != 0) {
+        DrawGunner(player, play, isOwn);
+    } else {
+        sIsDrawingShooter = pose.isPassenger;
+        DrawPosed(player, play);
+        sIsDrawingShooter = false;
+    }
     FocusView_End(play);
     RestoreLegs(&legs);
     thisx->speed = speed;
@@ -2515,6 +2825,25 @@ static void DrawShadow(PlayState* play) {
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
+// Where the guns in the doors of the one being drawn point, if anyone sits there
+static void GetDoorGuns(DoorGun* guns) {
+    s32 owner = (sIsTheirs ? gLinkPeer : Link_GetUs()) + 1;
+    s32 i;
+
+    bzero(guns, 2 * sizeof(DoorGun));
+    for (i = 0; i < LINK_PEERS; i++) {
+        s32 door = RIDE_DOOR(sAllTheirs[i].riding);
+
+        if ((RIDE_DRIVER(sAllTheirs[i].riding) == owner) && (door != 0) && (door <= DOOR_RIGHT)) {
+            guns[door - 1].yaw = (s16)(s32)sAllTheirs[i].feet;
+            guns[door - 1].pitch = (s16)(s32)sAllTheirs[i].pegStand;
+        }
+    }
+    if ((sRide == owner) && (sDoor != 0)) {
+        guns[sDoor - 1] = sDoorGun;
+    }
+}
+
 static void DrawVehicle(PlayState* play) {
     f32 wheelRise[VEHICLE_MAX_WHEELS];
     s32 i;
@@ -2553,11 +2882,14 @@ static void DrawVehicle(PlayState* play) {
         FocusView_Begin(play);
     }
     if (IsHeli()) {
+        DoorGun guns[2];
+
         if (IsOurs()) {
             VehicleLights_Stop(play);
         }
+        GetDoorGuns(guns);
         Army_DrawHelicopter(play, &sVehicle.pos, (s16)(s32)sVehicle.rotorAngle,
-                            (s16)(s32)(sVehicle.rotorAngle * 3.0f), sHeliIsArmy);
+                            (s16)(s32)(sVehicle.rotorAngle * 3.0f), sHeliIsArmy, guns);
     } else {
         if (IsOurs()) {
             VehicleLights_Draw(play, sVehicle.type == VEHICLE_BIKE, sDriving, sVehicle.body.steer, sVehicle.braking);
@@ -2762,6 +3094,19 @@ void Vehicle_Blast(PlayState* play, Vec3f* pos, f32 radius, s32 isPlayers) {
 }
 
 // Out of health. He can only die on foot.
+// A hard hit throws him off his motorcycle, also when he sits behind someone. yaw is where it pushes him.
+s32 Vehicle_KnockOff(s16 yaw, f32 push) {
+    if (!sDriving || sIsRagdoll || sArriving || sLeaving || sVehicle.crashed || (sVehicle.type != VEHICLE_BIKE)) {
+        return false;
+    }
+    sVehicle.crashed = true;
+    sCrashVelocity = sVehicle.body.velocity;
+    sCrashVelocity.x = (sCrashVelocity.x * 0.7f) + (Math_SinS(yaw) * push);
+    sCrashVelocity.y += 2.0f;
+    sCrashVelocity.z = (sCrashVelocity.z * 0.7f) + (Math_CosS(yaw) * push);
+    return true;
+}
+
 void Vehicle_Eject(void) {
     if (sDriving && !sVehicle.crashed) {
         gSaveContext.save.saveInfo.playerData.health = 1;
@@ -2848,7 +3193,7 @@ void Vehicle_Describe(PlayState* play) {
     sState.vehicle = (sRide != 0) ? sParked : sVehicle;
     sState.vehicle.floorPoly = NULL;
     sState.driving = sDriving && (sRide == 0);
-    sState.riding = sRide;
+    sState.riding = sRide | (sDoor << 4);
     sState.leaving = (sLeaving && (sRide == 0)) ? (play->nextEntrance + 1) : 0;
     sState.gas = sGas;
     sState.isRagdoll = sIsRagdoll;
@@ -2857,6 +3202,10 @@ void Vehicle_Describe(PlayState* play) {
     sState.stand = sStand;
     sState.squat = sSquat;
     sState.pegStand = sPegStand;
+    if (sDoor != 0) {
+        sState.feet = sDoorGun.yaw;
+        sState.pegStand = sDoorGun.pitch;
+    }
     Link_AddShow(SHOW_VEHICLE, 0, &sState, sizeof(sState));
 }
 
@@ -2906,14 +3255,14 @@ void Vehicle_DrawFriend(PlayState* play) {
 }
 
 // Right on the seat, wherever his own game says he is and which way he faces: that's from another moment.
-static void DrawOnSeat(Actor* actor, PlayState* play, s32 isPassenger) {
+static void DrawOnSeat(Actor* actor, PlayState* play, s32 isPassenger, s32 door) {
     Vec3f seat;
     Vec3f pos;
     MtxF mtx;
 
-    GetSeat(isPassenger, &seat);
+    GetSeat(isPassenger, door, &seat);
     Matrix_Push();
-    SetBodyMatrix();
+    SetSeatMatrix(door);
     Matrix_Get(&mtx);
     Matrix_Translate(seat.x, seat.y, seat.z, MTXMODE_APPLY);
     Matrix_MultZero(&pos);
@@ -2923,7 +3272,8 @@ static void DrawOnSeat(Actor* actor, PlayState* play, s32 isPassenger) {
     actor->world.pos.z = pos.z;
     actor->shape.yOffset = (pos.y - sVehicle.pos.y) / actor->scale.y;
     Matrix_MtxFToYXZRot(&mtx, &actor->shape.rot, false);
-    actor->world.rot.y = sVehicle.yaw;
+    actor->world.rot.y = sVehicle.yaw + ((door != 0) ? (DOOR_SIDE(door) * 0x4000) : 0);
+    sDrawnDoor = door;
     sIsPassenger = isPassenger;
     Rider_Draw(actor, play);
     sIsPassenger = false;
@@ -2931,23 +3281,28 @@ static void DrawOnSeat(Actor* actor, PlayState* play, s32 isPassenger) {
 }
 
 static s32 DrawPassenger(Actor* actor, PlayState* play) {
-    s32 driver = sTheirs.riding - 1;
+    s32 driver = RIDE_DRIVER(sTheirs.riding) - 1;
+    s32 door = RIDE_DOOR(sTheirs.riding);
     s32 passenger = gLinkPeer;
 
-    if ((driver < 0) || (driver >= LINK_PEERS)) {
+    if ((driver < 0) || (driver >= LINK_PEERS) || (door > DOOR_RIGHT)) {
         return false;
+    }
+    if (door != 0) {
+        sDrawnGun.yaw = (s16)(s32)sTheirs.feet;
+        sDrawnGun.pitch = (s16)(s32)sTheirs.pegStand;
     }
     if (driver == Link_GetUs()) {
         if (!IsHere(play) || (sRide != 0)) {
             return false;
         }
-        DrawOnSeat(actor, play, true);
+        DrawOnSeat(actor, play, true, door);
         return true;
     }
     gLinkPeer = driver;
     if (sTheirs.vehicle.exists && (sTheirs.vehicle.sceneId == play->sceneId)) {
         Swap();
-        DrawOnSeat(actor, play, true);
+        DrawOnSeat(actor, play, true, door);
         Swap();
     } else {
         driver = -1;
@@ -2976,7 +3331,7 @@ void Vehicle_DrawFriendPlayer(Actor* actor, PlayState* play) {
         DrawPosed((Player*)actor, play);
     } else if (sTheirs.driving) {
         Swap();
-        DrawOnSeat(actor, play, false);
+        DrawOnSeat(actor, play, false, 0);
         Swap();
     } else if (!DrawPassenger(actor, play)) {
         draw(actor, play);

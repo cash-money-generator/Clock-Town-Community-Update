@@ -400,6 +400,26 @@ void Ragdoll_Push(Ragdoll* ragdoll, const Vec3f* at, const Vec3f* velocity) {
     }
 }
 
+void Ragdoll_Throw(Ragdoll* ragdoll, const Vec3f* shift, const Vec3f* velocity) {
+    Vec3f change = { 0.0f, 0.0f, 0.0f };
+    s32 i;
+
+    ragdoll->time = 0;
+    ragdoll->stillTime = 0;
+    // From how fast it moves as a whole
+    for (i = 0; i < ragdoll->pointCount; i++) {
+        Vec3f move = Sub(&ragdoll->pos[i], &ragdoll->prev[i]);
+
+        AddScaled(&change, &move, -1.0f / ragdoll->pointCount);
+    }
+    AddScaled(&change, velocity, 1.0f / STEPS);
+    for (i = 0; i < ragdoll->pointCount; i++) {
+        AddScaled(&ragdoll->pos[i], shift, 1.0f);
+        AddScaled(&ragdoll->prev[i], shift, 1.0f);
+        AddScaled(&ragdoll->prev[i], &change, -1.0f);
+    }
+}
+
 void Ragdoll_Update(Ragdoll* ragdoll, VehicleGroundFunc getGround, RagdollWallFunc getWall, void* arg) {
     VehicleGround ground[RAGDOLL_POINT_COUNT];
     Contact floors[RAGDOLL_POINT_COUNT];

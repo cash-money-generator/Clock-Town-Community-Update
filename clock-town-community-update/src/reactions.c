@@ -1,6 +1,8 @@
 #include "base.h"
 #include "link.h"
 #include "recompconfig.h"
+#include "gun_sound.h"
+#include "voice_data.h"
 #include "segmented_address.h"
 #include "libc64/os_malloc.h"
 
@@ -16,7 +18,6 @@
 #define BODY_VANISH_FRAMES 140
 #define MAX_OBJECT_OFFSET 0x40000
 #define BLEED_OUT_FRAMES 200
-#define KNEEL_DEPTH 0.24f // Compared to the NPC's height
 
 typedef enum {
     VOICE_NONE,
@@ -421,6 +422,113 @@ static u16 GetWomanCry(CryType type) {
     return (type == CRY_HURT) ? NA_SE_EN_PIRATE_DAMAGE : NA_SE_EN_PIRATE_DEAD;
 }
 
+#define CRY_RANGE 1500.0f
+#define CRY_LOUDNESS 0.6f // Compared to a gun
+
+typedef enum {
+    VOICES_NONE, // Or one of their own
+    VOICES_WOMEN,
+    VOICES_MEN,
+} Voices;
+
+// Ordinary people, and those with a name but without a voice in the game
+static Voices GetVoices(Actor* actor, u32* key) {
+    *key = Link_GetKey(actor);
+    switch (actor->id) {
+        case ACTOR_EN_CNE_01:
+            return Townsfolk_IsMan(actor) ? VOICES_MEN : VOICES_WOMEN;
+
+        case ACTOR_EN_AH:
+        case ACTOR_DM_AH: // Anju's mother, also in cutscenes
+            *key = ACTOR_EN_AH;
+            return VOICES_WOMEN;
+        case ACTOR_EN_TG:
+        case ACTOR_EN_RU:
+            *key = actor->id;
+            return VOICES_WOMEN;
+
+        case ACTOR_EN_STOP_HEISHI:
+        case ACTOR_EN_HEISHI:
+        case ACTOR_EN_DEMO_HEISHI:
+        case ACTOR_EN_ENDING_HERO4:
+        case ACTOR_EN_STH:
+        case ACTOR_EN_STH2:
+        case ACTOR_EN_ANI:
+            return VOICES_MEN;
+
+        case ACTOR_EN_SOB1:
+            if ((actor->params & 0x1F) != 2) { // The others are a Zora and Gorons.
+                return VOICES_NONE;
+            }
+            *key = ACTOR_EN_RSN; // The same man
+            return VOICES_MEN;
+        case ACTOR_EN_RSN:
+        case ACTOR_EN_GINKO_MAN:
+        case ACTOR_EN_TAB:
+        case ACTOR_EN_GB2:
+            *key = actor->id;
+            return VOICES_MEN;
+
+        default:
+            return VOICES_NONE;
+    }
+}
+
+// Everyone else gets one of the voices, and keeps it: it comes from who they are, so it's the same in the game of a friend.
+// Returns false if they have one of their own, or use the cries from the game, or if it can't be played.
+static s32 CryWithVoice(Actor* actor, NpcData* data, CryType type) {
+    static u8 sLast[2][4]; // Of anyone, counted from 1
+    u32 key;
+    Voices voices = GetVoices(actor, &key);
+    s32 isMan = (voices == VOICES_MEN);
+    s32 voiceCount = isMan ? MAN_VOICES : WOMAN_VOICES;
+    const VoiceCry* cry;
+    f32 near = 1.0f - (sqrtf(actor->xyzDistToPlayerSq) / CRY_RANGE);
+    f32 side = actor->projectedPos.x / MAX(fabsf(actor->projectedPos.z) + 60.0f, 60.0f);
+    f32 pitch;
+    s32 first = 0;
+    s32 count;
+    s32 pick;
+    s32 tries;
+    s32 i;
+
+    if (voices == VOICES_NONE) {
+        return false;
+    }
+    key = (key ^ (key >> 16)) * 0xE4AAFACB; // Neighbours have almost the same key.
+    key ^= key >> 15;
+    i = (key >> 16) % (voiceCount + 1);
+    if (i == voiceCount) {
+        return false; // The cries from the game itself are one of the voices.
+    }
+    cry = isMan ? gManCries[i] : gWomanCries[i];
+    if (near < 0.05f) {
+        return true; // Too far away
+    }
+    if (gCryCounts[isMan][type] == 0) {
+        type = CRY_HURT; // Women don't attack.
+    }
+    for (i = 0; i < (s32)type; i++) {
+        first += gCryCounts[isMan][i];
+    }
+    count = gCryCounts[isMan][type];
+    pick = (s32)(Rand_ZeroOne() * count);
+    pick = CLAMP(pick, 0, count - 1);
+    // Neither what this one said last, nor what anyone else did
+    for (tries = 0; (tries < 2) && ((first + pick + 1 == data->lastCry) || (first + pick + 1 == sLast[isMan][type])); tries++) {
+        pick = (pick + 1) % count;
+    }
+
+    cry += first + pick;
+    pitch = 0.95f + ((key & 0xFF) * (0.1f / 255.0f));
+    if (!GunSound_PlayCry(&gVoiceSamples[cry->offset], cry->sampleCount, VOICE_RATE, key | 1, &actor->projectedPos,
+                          pitch * (0.98f + (Rand_ZeroOne() * 0.04f)), near * near * CRY_LOUDNESS, CLAMP(side, -1.0f, 1.0f))) {
+        return false;
+    }
+    data->lastCry = sLast[isMan][type] = first + pick + 1;
+    return true;
+}
+
 static void Cry(Actor* actor, NpcData* data, CryType type) {
     f32 pitch = 1.0f;
     u16 sfxId = ChooseOwnCry(actor, data, type, &pitch);
@@ -428,6 +536,8 @@ static void Cry(Actor* actor, NpcData* data, CryType type) {
 
     if (sfxId != NA_SE_NONE) {
         data->lastCry = sfxId;
+    } else if (CryWithVoice(actor, data, type)) {
+        return;
     }
     switch ((sfxId != NA_SE_NONE) ? VOICE_OWN : GetVoiceType(actor)) {
         case VOICE_OWN:
@@ -1153,6 +1263,7 @@ void Reactions_DieAs(PlayState* play, Player* player, Actor* actor, DeathType de
 
     data->deathType = deathType;
     data->hasPool = false;
+    data->bounces = 0;
     data->hopPhase = 0;
     data->lift = 0.0f;
     data->limp = 0.0f;
@@ -1191,6 +1302,33 @@ void Reactions_Die(PlayState* play, Player* player, Actor* actor, u32 dmgFlags) 
         }
     }
     Reactions_DieAs(play, player, actor, type);
+}
+
+// Someone who is dead already goes through the air again, also from where he lay.
+void Reactions_ThrowBody(PlayState* play, Actor* actor, s16 yaw, f32 speed, f32 up) {
+    NpcData* data = GetNpcData(actor);
+    Vec3f zero = { 0.0f, 0.0f, 0.0f };
+    Vec3f velocity;
+
+    data->deathType = DEATH_BLOWN_AWAY;
+    data->hasLanded = data->hasPool = false;
+    data->bounces = 0;
+    data->fallSpeed = 0;
+    data->timer = CLAMP(data->timer, 5, 20);
+    data->baseRot.y = yaw + 0x8000;
+    actor->gravity = -1.5f;
+    actor->terminalVelocity = -20.0f;
+    actor->bgCheckFlags &= ~BGCHECKFLAG_GROUND;
+    actor->world.rot.y = yaw;
+    actor->speed = speed;
+    actor->velocity.y = up;
+    if (Guard_PushRagdoll(play, actor, data, &actor->world.pos, &zero)) {
+        // Falls slower than the others
+        velocity.x = Math_SinS(yaw) * speed * 1.5f;
+        velocity.y = up * ((up > 0.0f) ? 1.2f : 1.45f);
+        velocity.z = Math_CosS(yaw) * speed * 1.5f;
+        Guard_ThrowRagdoll(actor, &zero, &velocity);
+    }
 }
 
 void Reactions_GetChestPos(Actor* actor, Vec3f* pos) {
@@ -1454,6 +1592,24 @@ static s32 TipOver(PlayState* play, Actor* actor, NpcData* data) {
 }
 
 
+#define BOUNCES 2 // After a kick down to the ground: a real one, and a small one after it
+
+// The rest of the landing is up to the caller. The result is how fast he goes up again.
+static f32 Bounce(PlayState* play, Actor* actor, NpcData* data) {
+    s32 isFirst = data->bounces == BOUNCES;
+
+    data->bounces--;
+    if (!isFirst) {
+        Actor_PlaySfx(actor, NA_SE_PL_BODY_HIT);
+        Actor_SpawnFloorDustRing(play, actor, &actor->world.pos, data->dimRadius, 4, 2.0f, 80, 8, true);
+    }
+    return isFirst ? 8.5f : 4.2f;
+}
+
+void Reactions_SetBounces(Actor* actor) {
+    GetNpcData(actor)->bounces = BOUNCES;
+}
+
 static void UpdateDeath(PlayState* play, Player* player, Actor* actor, NpcData* data) {
     s32 onGround = actor->bgCheckFlags & BGCHECKFLAG_GROUND;
     s32 sideways = false;
@@ -1507,6 +1663,15 @@ static void UpdateDeath(PlayState* play, Player* player, Actor* actor, NpcData* 
     if (data->isRagdoll) {
         still = Guard_UpdateRagdoll(play, actor, data);
         DECR(data->hopPhase);
+        if ((data->ragdollImpact > 5.0f) && (data->bounces > 0)) {
+            Vec3f zero = { 0.0f, 0.0f, 0.0f };
+            Vec3f up = { 0.0f, 0.0f, 0.0f };
+
+            up.x = Math_SinS(actor->world.rot.y) * 3.0f;
+            up.z = Math_CosS(actor->world.rot.y) * 3.0f;
+            up.y = Bounce(play, actor, data) * 1.15f;
+            Guard_ThrowRagdoll(actor, &zero, &up);
+        }
         if (data->ragdollImpact > 2.5f) {
             if (!data->hasLanded) {
                 Land(play, actor, data);
@@ -1591,8 +1756,16 @@ static void UpdateDeath(PlayState* play, Player* player, Actor* actor, NpcData* 
             break;
     }
 
+    if ((data->bounces > 0) && onGround && (data->hasLanded || (data->deathType != DEATH_BLOWN_AWAY))) {
+        actor->velocity.y = Bounce(play, actor, data);
+        still = false;
+    }
+
     actor->shape.rot.y = data->baseRot.y;
     fallAngle = data->fallAngle;
+    if (data->hasLanded && !onGround) {
+        fallAngle -= (s32)(CLAMP(actor->velocity.y, -8.0f, 8.5f) * 0x110); // Flops while it bounces
+    }
     if (data->twitch > 0.0f) {
         // Jerks after a bullet or a blow
         f32 twitch = Corpse_GetTwitch(data);
@@ -1672,8 +1845,8 @@ static void RunNpc(Actor* thisx, PlayState* play) {
     }
 
     if (data->state == NPC_STATE_EXECUTED) {
-        if (Grab_IsVictim(thisx) || Burrow_IsVictim(thisx) || Sprout_IsHost(thisx)) {
-            return; // Moved by goron_grab.c, burrow.c or sprout.c
+        if (Grab_IsVictim(thisx) || Izuna_IsVictim(thisx) || Burrow_IsVictim(thisx) || Sprout_IsHost(thisx)) {
+            return; // Moved by goron_grab.c, izuna.c, burrow.c or sprout.c
         }
         if (Execution_IsActive()) {
             ApplyPose(thisx, data);

@@ -33,6 +33,19 @@ void* ZeldaArena_Malloc(size_t size);
 #define SAFE_FLAGS1 PLAYER_STATE1_8000000                     // swimming
 #define SAFE_FLAGS3 (PLAYER_STATE3_1000 | PLAYER_STATE3_8000) // rolling as a Goron, swimming fast as a Zora
 
+extern PlayerAnimationHeader gPlayerAnim_pn_kakku;
+extern PlayerAnimationHeader gPlayerAnim_pn_kakkufinish;
+extern PlayerAnimationHeader gPlayerAnim_pn_rakkafinish;
+extern PlayerAnimationHeader gPlayerAnim_pn_batabata;
+
+// The flowers in a Deku Scrub's hands. The game only shows them during these animations, and gets their size from how far
+// along those are. They fit in the parts of the flags that nobody looked at before.
+static PlayerAnimationHeader* sFlights[] = { NULL, &gPlayerAnim_pn_kakku, &gPlayerAnim_pn_kakkufinish,
+                                             &gPlayerAnim_pn_rakkafinish, &gPlayerAnim_pn_batabata };
+#define FLIGHT_FRAME_MAX 0x3FF // In quarters
+#define FLIGHT_CLOSED 0x8000
+#define IS_DEAD 0x10000 // In the first flags as well
+
 // Everything here is about one of the others at a time: the one with this number.
 s32 gPeer;
 
@@ -142,6 +155,32 @@ static void DescribeHeld(PlayState* play, Player* player, u32* words) {
     }
 }
 
+static u32 DescribeFlight(Player* player) {
+    u32 flight;
+
+    if (player->transformation != PLAYER_FORM_DEKU) {
+        return 0;
+    }
+    for (flight = 1; flight < ARRAY_COUNT(sFlights); flight++) {
+        if (player->skelAnime.animation == sFlights[flight]) {
+            return (flight << 10) | (u32)CLAMP(player->skelAnime.curFrame * 4.0f, 0.0f, (f32)FLIGHT_FRAME_MAX) |
+                   ((player->actor.velocity.y < -6.0f) ? FLIGHT_CLOSED : 0);
+        }
+    }
+    return 0;
+}
+
+static void FillFlight(Player* this, u32* words) {
+    u32 flight = (words[ST_FLAGS1] >> 10) & 7;
+
+    if ((this->transformation != PLAYER_FORM_DEKU) || (flight >= ARRAY_COUNT(sFlights))) {
+        flight = 0;
+    }
+    this->skelAnime.animation = sFlights[flight];
+    this->skelAnime.curFrame = (words[ST_FLAGS1] & FLIGHT_FRAME_MAX) * 0.25f;
+    this->unk_B8A = HIGH(words[ST_FLAGS3]);
+}
+
 static void Describe(PlayState* play, Player* player, u32* words) {
     s16* joints = (s16*)player->skelAnime.jointTable;
     s32 i;
@@ -172,8 +211,9 @@ static void Describe(PlayState* play, Player* player, u32* words) {
         PACK_BYTES(player->transformation, player->currentMask, player->leftHandType, player->rightHandType);
     words[ST_EQUIP] = PACK_BYTES(player->sheathType, player->currentShield, GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD),
                                  (player->actor.draw == NULL) || (player->stateFlags2 & PLAYER_STATE2_20000000));
-    words[ST_FLAGS1] = player->stateFlags1 & SAFE_FLAGS1;
-    words[ST_FLAGS3] = player->stateFlags3 & SAFE_FLAGS3;
+    words[ST_FLAGS1] = (player->stateFlags1 & SAFE_FLAGS1) | DescribeFlight(player) |
+                       ((player->stateFlags1 & PLAYER_STATE1_DEAD) ? IS_DEAD : 0);
+    words[ST_FLAGS3] = (player->stateFlags3 & SAFE_FLAGS3) | ((u32)(u16)player->unk_B8A << 16); // How far the flowers turned
     DescribeHeld(play, player, words);
     Horse_Describe(play, player, words);
 }
@@ -279,7 +319,11 @@ static void Friend_Fill(PlayState* play, Actor* shell) {
     this->unk_AB8 = WordFloat(words[ST_HIP_OFFSET]);
     this->speedXZ = shell->speed;
     this->stateFlags1 = words[ST_FLAGS1] & SAFE_FLAGS1;
+    if (words[ST_FLAGS1] & IS_DEAD) {
+        this->stateFlags1 |= PLAYER_STATE1_DEAD;
+    }
     this->stateFlags3 = words[ST_FLAGS3] & SAFE_FLAGS3;
+    FillFlight(this, words);
     this->csAction = PLAYER_CSACTION_NONE;
     this->heldActor = sHeld; // The game's own drawing puts it in his hands.
     if (sHeld != NULL) {
@@ -328,6 +372,7 @@ static void Friend_Draw(Actor* thisx, PlayState* play) {
     }
     Friend_Fill(play, thisx);
     this->actor = *thisx;
+    this->actor.velocity.y = (sWords[ST_FLAGS1] & FLIGHT_CLOSED) ? -10.0f : 0.0f; // Falling, for the flowers
     this->actor.id = ACTOR_PLAYER; // The shell's own place in the port's lists comes along with the rest.
     this->actor.category = ACTORCAT_PLAYER;
     this->maskObjectSegment = sMaskSegment;
@@ -344,7 +389,9 @@ static void Friend_Draw(Actor* thisx, PlayState* play) {
     gSaveContext.save.saveInfo.equips.equipment = equipment;
     name = this->bodyPartsPos[PLAYER_BODYPART_HEAD];
     name.y += 22.0f;
-    Looks_DrawName(play, &name, peer);
+    if (this->actor.draw != NULL) { // The other mod takes it away after he blew himself up.
+        Looks_DrawName(play, &name, peer);
+    }
     // For the shadows under his feet
     thisx->shape.feetPos[0] = this->actor.shape.feetPos[0];
     thisx->shape.feetPos[1] = this->actor.shape.feetPos[1];

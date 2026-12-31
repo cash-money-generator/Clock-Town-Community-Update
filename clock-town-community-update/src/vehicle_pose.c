@@ -11,6 +11,21 @@
 
 // Where the left (side 1) or right (side -1) hand holds on, and which way its thumb points
 static void GetGrip(const RiderPose* pose, f32 side, Vec3f* grip, Vec3f* thumb) {
+    if (pose->isGunner) {
+        // The two upright handles behind the pin
+        f32 sin = Math_SinF(pose->aimPitch);
+        f32 cos = Math_CosF(pose->aimPitch);
+        f32 y = (0.9f * cos) + (5.1f * sin);
+        f32 z = (0.9f * sin) - (5.1f * cos);
+
+        grip->x = (side * 2.0f * Math_CosF(pose->aimYaw)) + (z * Math_SinF(pose->aimYaw));
+        grip->y = DOOR_GUN_HEIGHT + y;
+        grip->z = DOOR_GUN_OUT + (z * Math_CosF(pose->aimYaw)) - (side * 2.0f * Math_SinF(pose->aimYaw));
+        thumb->x = sin * Math_SinF(pose->aimYaw);
+        thumb->y = cos;
+        thumb->z = sin * Math_CosF(pose->aimYaw);
+        return;
+    }
     if (pose->isPassenger) {
         // Around the driver's waist, or on his own knees
         grip->x = pose->isBike ? (side * 4.6f) : (-CAR_SEAT_SIDE + (side * 3.2f));
@@ -112,6 +127,7 @@ void VehiclePose_Get(const RiderPose* pose, Vec3s* joints, f32* stretch) {
     Frame first;
     Frame second;
     Frame end;
+    Vec3f left = { 1.0f, 0.0f, 0.0f }; // Of his shoulders
     Vec3f hip;
     Vec3f root;
     Vec3f seat;
@@ -124,7 +140,15 @@ void VehiclePose_Get(const RiderPose* pose, Vec3s* joints, f32* stretch) {
     f32 reach = (shape->upperArm + shape->forearm) * 0.97f;
     s32 i;
 
-    if (pose->isBike) {
+    if (pose->isGunner) {
+        // On the edge of the floor
+        seat.x = 0.0f;
+        seat.y = 18.5f;
+        seat.z = 20.5f;
+        angle = 0.05f;
+        left.x = Math_CosF(pose->aimYaw * 0.45f);
+        left.z = -Math_SinF(pose->aimYaw * 0.45f);
+    } else if (pose->isBike) {
         seat.x = 0.0f;
         seat.y = BIKE_SEAT_HEIGHT + (pose->stand * 3.0f);
         seat.z = -6.5f - (pose->lean * 3.0f);
@@ -170,7 +194,7 @@ void VehiclePose_Get(const RiderPose* pose, Vec3s* joints, f32* stretch) {
         upper.x.x = -Math_SinF(roll * 0.17f) * Math_CosF(angle);
         upper.x.y = Math_CosF(roll * 0.17f) * Math_CosF(angle);
         upper.x.z = Math_SinF(angle);
-        upper.z = sLeft;
+        upper.z = left;
         MakeSquare(&upper.z, &upper.x);
         upper.y = Cross(&upper.z, &upper.x);
 
@@ -207,6 +231,14 @@ void VehiclePose_Get(const RiderPose* pose, Vec3s* joints, f32* stretch) {
     end.y.x = 0.0f;
     end.y.y = -1.0f;
     end.y.z = 0.0f;
+    if (pose->isGunner) {
+        // Along the barrel
+        angle = pose->aimYaw * 0.9f;
+        end.x.x = Math_SinF(angle) * Math_CosF(pose->aimPitch * 0.8f);
+        end.x.y = -Math_SinF(pose->aimPitch * 0.8f);
+        end.x.z = Math_CosF(angle) * Math_CosF(pose->aimPitch * 0.8f);
+        MakeSquare(&end.y, &end.x);
+    }
     end.z = Cross(&end.x, &end.y);
     SetJoint(&joints[JOINT_HEAD], &upper, &end);
     joints[JOINT_HAT].z = 19902;
@@ -243,7 +275,16 @@ void VehiclePose_Get(const RiderPose* pose, Vec3s* joints, f32* stretch) {
         SetJoint(&joints[arm + 2], &second, &end);
 
         from = Offset(&root, &waist, shape->lower + shape->thigh.x, shape->thigh.y, shape->thigh.z * side);
-        if (pose->isBike) {
+        if (pose->isGunner) {
+            // The step below the door
+            to.x = 5.0f * side;
+            to.y = 12.2f;
+            to.z = 30.5f;
+            angle = -0.1f;
+            pole.x = side * 0.3f;
+            pole.y = 0.8f;
+            pole.z = 1.0f;
+        } else if (pose->isBike) {
             to.x = 7.6f * side;
             to.y = 13.1f;
             to.z = -4.5f;

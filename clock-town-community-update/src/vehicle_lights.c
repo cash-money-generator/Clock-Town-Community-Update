@@ -1,5 +1,4 @@
 #include "base.h"
-#include "carve.h"
 #include "vehicle_lights.h"
 
 // The game's scenery has its light painted on, so a light can't brighten it. The headlights lay a soft sheet of light
@@ -58,7 +57,6 @@ static f32 sBeamAlpha[BEAM_ROWS][BEAM_COLUMNS];
 static const f32 sColumnSide[BEAM_COLUMNS] = { 1.0f, 0.7f, 0.36f, 0.0f, -0.36f, -0.7f, -1.0f };
 static const f32 sColumnAlpha[BEAM_COLUMNS] = { 0.0f, 0.45f, 0.87f, 1.0f, 0.87f, 0.45f, 0.0f };
 
-#define BEAM_REACH ((BEAM_ROWS * BEAM_STEP * 1.1f) + 60.0f) // As far as it can look
 
 static f32 GetRowAlpha(f32 dist) {
     static const f32 sDist[] = { 0.0f, 25.0f, 60.0f, 110.0f, 170.0f, 240.0f, 320.0f, 410.0f };
@@ -226,9 +224,7 @@ static void DrawBeam(PlayState* play, const Vec3f* lamp, s16 yaw, f32 halfWidth,
         return;
     }
     level *= 1.0f - (CLAMP_MIN(height - 40.0f, 0.0f) / 120.0f);
-    Carve_BeginNear(play, lamp, BEAM_REACH);
     BuildBeam(play, lamp, floorY, yaw, halfWidth, !sIsBeamShown);
-    Carve_EndNear(play);
     sIsBeamShown = true;
 
     vtx = GRAPH_ALLOC(play->state.gfxCtx, BEAM_ROWS * BEAM_COLUMNS * sizeof(Vtx));

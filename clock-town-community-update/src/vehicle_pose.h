@@ -5,11 +5,16 @@
 #include "global.h"
 #endif
 
+#define DOOR_GUN_OUT 34.7f // Where the pin is that a gun in the door of a helicopter turns on
+#define DOOR_GUN_HEIGHT 31.9f
 #define POSE_JOINT_COUNT 22 // Root position, then the rotation of each limb
 
 typedef struct {
     s32 isBike;
     s32 isPassenger; // Next to the driver, or behind him and holding on to him
+    s32 isGunner; // In the door of a helicopter, with his hands on the gun. Then +Z is straight out of the door.
+    f32 aimYaw;   // Of the gun, in radians. Positive is left
+    f32 aimPitch; // Positive is down
     s32 isAlone; // A passenger without a driver to hold on to
     s32 form; // PlayerTransformation
     f32 steer; // Radians, positive is left

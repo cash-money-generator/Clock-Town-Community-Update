@@ -134,7 +134,7 @@ static void DecapitatedBomber_Draw(Actor* thisx, PlayState* play) {
     pos.x = data->severedNeckPos.x + data->headOffset.x;
     pos.y = data->severedNeckPos.y + data->headOffset.y;
     pos.z = data->severedNeckPos.z + data->headOffset.z;
-    hasHead = !data->headReady || Camera_CanSee(play, &pos, 60.0f, 3000.0f);
+    hasHead = !data->headReady || (!data->isHeadGone && Camera_CanSee(play, &pos, 60.0f, 3000.0f));
     drawn = (hasBody ? 1 : 0) | (hasHead ? 2 : 0);
     if (data->headReady && (drawn != data->drawnPieces)) {
         actor_set_interpolation_skipped(thisx); // See Dismember_Draw.

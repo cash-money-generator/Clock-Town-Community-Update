@@ -4,11 +4,11 @@
 #include "gun_sound.h"
 #include "guns.h"
 #include "army_models.h"
+#include "vehicle_pose.h"
 #include "vehicle_sound.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
 
 extern Gfx gCircleShadowDL[];
-void Player_AnimSfx_PlayVoice(Player* player, u16 sfxId);
 void Player_DestroyHookshot(Player* player);
 bool Attention_ActorOnScreen(PlayState* play, Actor* actor);
 
@@ -116,6 +116,7 @@ typedef struct {
 
 typedef struct {
     s16 life;
+    s16 slash; // How wide it is, in tenths, if it's what a blade leaves behind instead of a bullet
     Vec3f from;
     Vec3f to;
 } Tracer;
@@ -131,7 +132,6 @@ static s32 sNextTracer;
 static s32 sNextBlast;
 static s16 sTankWait;
 static s16 sHeliWait;
-static s16 sPainWait;
 static f32 sTread;
 static f32 sRotorPitch;
 static f32 sRotorVolume = 1.0f;
@@ -380,10 +380,7 @@ static void HurtPlayer(PlayState* play, Player* player, s32 damage, s16 yaw) {
         func_800B8D50(play, NULL, 5.0f, yaw, 6.0f, damage);
         return;
     }
-    if (sPainWait == 0) {
-        sPainWait = 12;
-        Player_AnimSfx_PlayVoice(player, NA_SE_VO_LI_DAMAGE_S);
-    }
+    Flinch_Hit(play, player, -1, yaw);
 }
 
 static void AddTracer(Vec3f* from, Vec3f* to) {
@@ -393,6 +390,33 @@ static void AddTracer(Vec3f* from, Vec3f* to) {
     tracer->from = *from;
     tracer->to = *to;
     tracer->life = 2;
+    tracer->slash = 0;
+}
+
+#define SLASH_BIT 0x1000 // Instead of the number of a unit
+
+static void AddSlash(Vec3f* from, Vec3f* to, s32 width) {
+    s32 place = sNextTracer;
+
+    AddTracer(from, to);
+    sTracers[place].life = 6;
+    sTracers[place].slash = CLAMP(width, 1, 100);
+}
+
+void Army_AddSlash(Vec3f* from, Vec3f* to, f32 width) {
+    u32 words[7];
+
+    AddSlash(from, to, (s32)(width * 10.0f));
+    if (Link_CanSend()) {
+        words[0] = SLASH_BIT | (u32)(width * 10.0f);
+        words[1] = Link_Word(from->x);
+        words[2] = Link_Word(from->y);
+        words[3] = Link_Word(from->z);
+        words[4] = Link_Word(to->x);
+        words[5] = Link_Word(to->y);
+        words[6] = Link_Word(to->z);
+        Link_Send(LINK_TRACER, words, 7);
+    }
 }
 
 // How far a point is from the line between two others
@@ -2321,7 +2345,6 @@ void Army_Update(PlayState* play) {
         return;
     }
     isPaused = !IsSafeToAttack(play, player) || (gSaveContext.save.saveInfo.playerData.health <= 0);
-    DECR(sPainWait);
     for (i = 0; i < MAX_TRACERS; i++) {
         DECR(sTracers[i].life);
     }
@@ -2500,7 +2523,7 @@ static void DrawSearchlight(PlayState* play, Unit* unit) {
 }
 
 // Strips of light that always face the camera
-static void DrawStreak(PlayState* play, Vec3f* from, Vec3f* to, f32 width, s32 alpha) {
+static void DrawStreak(PlayState* play, Vec3f* from, Vec3f* to, f32 width, s32 alpha, s32 isSlash) {
     Vtx* vtx = GRAPH_ALLOC(play->state.gfxCtx, 4 * sizeof(Vtx));
     Vec3f line;
     Vec3f eye;
@@ -2526,16 +2549,22 @@ static void DrawStreak(PlayState* play, Vec3f* from, Vec3f* to, f32 width, s32 a
         f32 sign = (i & 1) ? width : -width;
         f32 along = (i & 2) ? 10.0f : 0.0f;
 
+        if (isSlash) {
+            // Pointed at both ends, and the widest in the middle
+            sign = (i == 1) ? width : (i == 2) ? -width : 0.0f;
+            along = (i == 0) ? 0.0f : (i == 3) ? 10.0f : 5.0f;
+        }
+
         // In tenths, compared to where it starts
         vtx[i].v.ob[0] = (s16)CLAMP((line.x * along) + (side.x * sign), -32000.0f, 32000.0f);
         vtx[i].v.ob[1] = (s16)CLAMP((line.y * along) + (side.y * sign), -32000.0f, 32000.0f);
         vtx[i].v.ob[2] = (s16)CLAMP((line.z * along) + (side.z * sign), -32000.0f, 32000.0f);
         vtx[i].v.flag = 0;
         vtx[i].v.tc[0] = vtx[i].v.tc[1] = 0;
-        vtx[i].v.cn[0] = 255;
-        vtx[i].v.cn[1] = 225;
-        vtx[i].v.cn[2] = 130;
-        vtx[i].v.cn[3] = (i & 2) ? alpha : (alpha / 4);
+        vtx[i].v.cn[0] = isSlash ? 200 : 255;
+        vtx[i].v.cn[1] = isSlash ? 245 : 225;
+        vtx[i].v.cn[2] = isSlash ? 255 : 130;
+        vtx[i].v.cn[3] = ((i & 2) || isSlash) ? alpha : (alpha / 4);
     }
     OPEN_DISPS(play->state.gfxCtx);
     Matrix_Translate(from->x, from->y, from->z, MTXMODE_NEW);
@@ -2566,7 +2595,13 @@ static void DrawStreaks(PlayState* play) {
     gDPSetCombineLERP(POLY_XLU_DISP++, 0, 0, 0, SHADE, 0, 0, 0, SHADE, 0, 0, 0, COMBINED, 0, 0, 0, COMBINED);
     for (i = 0; i < MAX_TRACERS; i++) {
         if (sTracers[i].life > 0) {
-            DrawStreak(play, &sTracers[i].from, &sTracers[i].to, 0.9f, sTracers[i].life * 110);
+            if (sTracers[i].slash > 0) {
+                // Gets thinner until it's gone
+                DrawStreak(play, &sTracers[i].from, &sTracers[i].to, sTracers[i].slash * 0.1f * (sTracers[i].life / 6.0f),
+                           MIN(sTracers[i].life * 60, 255), true);
+            } else {
+                DrawStreak(play, &sTracers[i].from, &sTracers[i].to, 0.9f, sTracers[i].life * 110, false);
+            }
         }
     }
     for (i = 0; i < ALL_SHELLS; i++) {
@@ -2576,7 +2611,7 @@ static void DrawStreaks(PlayState* play) {
             tail.x -= sShells[i].velocity.x * 0.6f;
             tail.y -= sShells[i].velocity.y * 0.6f;
             tail.z -= sShells[i].velocity.z * 0.6f;
-            DrawStreak(play, &tail, &sShells[i].pos, 3.0f, 255);
+            DrawStreak(play, &tail, &sShells[i].pos, 3.0f, 255, false);
         }
     }
     gDPPipeSync(POLY_XLU_DISP++);
@@ -2736,10 +2771,23 @@ static void DrawSirens(GraphicsContext* gfxCtx, s32 time) {
 }
 
 // Expects the matrix of the helicopter itself. The time is for its lights, and below 0 they are off.
-static void DrawHeli(GraphicsContext* gfxCtx, s16 rotor, s16 tailRotor, s32 hasPilot, s32 isArmy, s32 time) {
+// The guns can be NULL if they just point straight out.
+static void DrawHeli(GraphicsContext* gfxCtx, s16 rotor, s16 tailRotor, s32 hasPilot, s32 isArmy, s32 time, const DoorGun* guns) {
+    s32 i;
+
     Matrix_Push();
     Matrix_Scale(HELI_SCALE, HELI_SCALE, HELI_SCALE, MTXMODE_APPLY);
     DrawPart(gfxCtx, isArmy ? body_army_dl : body_police_dl);
+    for (i = 0; i < 2; i++) {
+        s32 side = (i == 0) ? 1 : -1;
+
+        Matrix_Push();
+        Matrix_Translate(side * (DOOR_GUN_OUT / HELI_SCALE), DOOR_GUN_HEIGHT / HELI_SCALE, 0.0f, MTXMODE_APPLY);
+        Matrix_RotateYS((side * 0x4000) + ((guns != NULL) ? guns[i].yaw : 0), MTXMODE_APPLY);
+        Matrix_RotateXS((guns != NULL) ? guns[i].pitch : 0, MTXMODE_APPLY);
+        DrawPart(gfxCtx, doorgun_heli_dl);
+        Matrix_Pop();
+    }
     if (!isArmy && (time >= 0)) {
         DrawSirens(gfxCtx, time);
     }
@@ -2785,9 +2833,9 @@ void Army_SetHelicopterMatrix(Vec3f* pos, s16 yaw, s16 pitch, s16 roll) {
     SetHeliMatrix(&sUnit);
 }
 
-void Army_DrawHelicopter(PlayState* play, Vec3f* pos, s16 rotor, s16 tailRotor, s32 isArmy) {
+void Army_DrawHelicopter(PlayState* play, Vec3f* pos, s16 rotor, s16 tailRotor, s32 isArmy, const DoorGun* guns) {
     Vehicle_SetupModels(play, pos);
-    DrawHeli(play->state.gfxCtx, rotor, tailRotor, true, isArmy, play->gameplayFrames & 0xFFFF);
+    DrawHeli(play->state.gfxCtx, rotor, tailRotor, true, isArmy, play->gameplayFrames & 0xFFFF, guns);
 }
 
 static void DrawRockets(PlayState* play) {
@@ -2824,6 +2872,7 @@ void Army_Draw(PlayState* play) {
         isAnyone |= sUnits[i].state != UNIT_NONE;
     }
     if (!isAnyone) {
+        DrawStreaks(play); // What a blade leaves behind doesn't need any of them.
         return;
     }
 
@@ -2857,7 +2906,7 @@ void Army_Draw(PlayState* play) {
                 SetBurnt(gfxCtx);
             }
             DrawHeli(gfxCtx, isBurnt ? 0x1200 : unit->rotor, isBurnt ? 0x900 : (s16)(unit->rotor * 3), false, unit->isArmy,
-                     (unit->state == UNIT_ACTIVE) ? (s32)(play->gameplayFrames & 0xFFFF) : -1);
+                     (unit->state == UNIT_ACTIVE) ? (s32)(play->gameplayFrames & 0xFFFF) : -1, NULL);
         } else {
             SetTankMatrix(unit);
             DrawPart(gfxCtx, hull_tank_dl);
@@ -2992,6 +3041,10 @@ void Army_OnTracer(PlayState* play, u32* words) {
     to.x = Link_Float(words[4]);
     to.y = Link_Float(words[5]);
     to.z = Link_Float(words[6]);
+    if (words[0] & SLASH_BIT) {
+        AddSlash(&from, &to, words[0] & 0xFF);
+        return;
+    }
     AddTracer(&from, &to);
     Smoke(play, &to, 4.0f, 50, false);
     if ((words[0] < MAX_UNITS) && (sUnits[FIRST_UNIT + words[0]].state != UNIT_NONE)) {

@@ -749,10 +749,6 @@ static s32 AvoidFace(Player* player) {
     return sRadius > 0.8f;
 }
 
-static f32 GetLength(f32 x, f32 y, f32 z) {
-    return MAX(sqrtf(SQ(x) + SQ(y) + SQ(z)), 0.00001f);
-}
-
 // From the world to what a joint sees, and back
 static void Describe(Spot* spot, s32 texture) {
     MtxF* mtx = &sJointMtx[sLimbJoint[sChosenLimb]];

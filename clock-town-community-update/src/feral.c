@@ -123,7 +123,7 @@ static s32 GetHeadPos(Actor* actor, s32 pieceIndex, Vec3f* pos) {
     NpcData* data = GetNpcData(actor);
 
     if (pieceIndex < 0) {
-        if ((data->bomberDraw == NULL) || !data->headReady || (data->headSpinSpeed != 0)) {
+        if ((data->bomberDraw == NULL) || !data->headReady || data->isHeadGone || (data->headSpinSpeed != 0)) {
             return false;
         }
         pos->x = data->severedNeckPos.x + data->headOffset.x;
@@ -131,7 +131,7 @@ static s32 GetHeadPos(Actor* actor, s32 pieceIndex, Vec3f* pos) {
         pos->z = data->severedNeckPos.z + data->headOffset.z;
         return true;
     }
-    if ((pieceIndex >= data->pieceCount) || !data->pieces[pieceIndex].isHead || (data->pieces[pieceIndex].spinSpeed != 0)) {
+    if ((pieceIndex >= data->pieceCount) || !data->pieces[pieceIndex].isHead || data->pieces[pieceIndex].isGone || (data->pieces[pieceIndex].spinSpeed != 0)) {
         return false;
     }
     *pos = data->pieces[pieceIndex].pos;

@@ -335,7 +335,12 @@ static s32 ReadSkeleton(PlayState* play, NpcData* data) {
     }
     object = FindObjectContaining(play, skelAnime->skeleton);
     if (object == NULL) {
-        return false;
+        // Another player wears his own copy of the model, which is selected while he is drawn.
+        object = OS_PHYSICAL_TO_K0(gSegments[0x06]);
+        if ((sActor == NULL) || (sActor->id != ACTOR_PLAYER) || ((u8*)skelAnime->skeleton < object) ||
+            ((u8*)skelAnime->skeleton >= (object + 0x40000))) {
+            return false;
+        }
     }
     VisitLimb(skelAnime->skeleton, object, 0, NO_PARENT, skelAnime->limbCount);
 
@@ -653,6 +658,10 @@ static s32 FindHead(Actor* actor, NpcData* data) {
     s32 head = -1;
     s32 i;
 
+    if (actor->id == ACTOR_PLAYER) {
+        return ((sLimbCount > PLAYER_LIMB_HEAD) && IsAttached(data, PLAYER_LIMB_HEAD - 1)) ? (PLAYER_LIMB_HEAD - 1) : -1;
+    }
+
     // The head is the limb with the highest joint, seen from the body itself, which may be lying down.
     GetBodyUp(actor, &up);
     for (i = 1; i < sLimbCount; i++) {
@@ -664,6 +673,39 @@ static s32 FindHead(Actor* actor, NpcData* data) {
         }
     }
     return head;
+}
+
+// The head, arm or leg of a player that is closest to where the bullet hit. All forms are built the same way.
+static s32 FindNearestPart(Actor* actor, NpcData* data) {
+    static const u8 sPlayerParts[] = { PLAYER_LIMB_HEAD - 1, PLAYER_LIMB_LEFT_SHOULDER - 1, PLAYER_LIMB_RIGHT_SHOULDER - 1,
+                                       PLAYER_LIMB_LEFT_THIGH - 1, PLAYER_LIMB_RIGHT_THIGH - 1 };
+    f32 nearest = FLT_MAX;
+    s32 found = -1;
+    s32 i;
+    s32 k;
+
+    if (sLimbCount < (PLAYER_LIMB_MAX - 1)) {
+        return -1;
+    }
+    for (i = 0; i < ARRAY_COUNT(sPlayerParts); i++) {
+        s32 limb = sPlayerParts[i];
+
+        if (!IsAttached(data, limb)) {
+            continue;
+        }
+        // The joints down to the hand or the foot, or the head and the hat
+        for (k = limb; k < (limb + ((i == 0) ? 2 : 3)); k++) {
+            f32 distSq = SQ(sLimbMtx[k].xw - actor->world.pos.x - data->severPos.x) +
+                         SQ(sLimbMtx[k].yw - actor->world.pos.y - data->severPos.y) +
+                         SQ(sLimbMtx[k].zw - actor->world.pos.z - data->severPos.z);
+
+            if (distSq < nearest) {
+                nearest = distSq;
+                found = limb;
+            }
+        }
+    }
+    return found;
 }
 
 static s32 ChooseLimb(Actor* actor, NpcData* data, SeverRequest request) {
@@ -891,6 +933,7 @@ static void SeverLimb(PlayState* play, Actor* actor, NpcData* data, s32 limb, s3
     piece->isHead = isHead;
     piece->isKicked = piece->isHalf = piece->isGone = piece->isHeld = false;
     piece->twist = 0;
+    piece->damage = 0.0f;
     piece->mtx = sLimbMtx[limb];
     piece->pos.x = piece->stumpPos.x = piece->mtx.xw;
     piece->pos.y = piece->stumpPos.y = piece->mtx.yw;
@@ -901,6 +944,9 @@ static void SeverLimb(PlayState* play, Actor* actor, NpcData* data, s32 limb, s3
     // Pieces of someone who was blown up fly everywhere, others away from the player.
     if (data->severRequest == SEVER_ALL) {
         yaw = (s16)(Rand_ZeroOne() * 65535.0f);
+    } else if (data->severRequest >= SEVER_NEAR) {
+        // Where the bullet went, which is the same in every game
+        yaw = (s16)(data->linkSeed & 0xFFFF) + (s16)Rand_CenteredFloat(0x6000);
     } else {
         yaw = actor->yawTowardsPlayer + 0x8000 + (s16)Rand_CenteredFloat(0x6000);
     }
@@ -966,6 +1012,15 @@ static void Sever(PlayState* play, Actor* actor, NpcData* data) {
             if (IsWholeLimb(data, i)) {
                 SeverLimb(play, actor, data, i, false, 1.6f + (Rand_ZeroOne() * 1.4f));
             }
+        }
+    } else if ((data->severRequest == SEVER_NEAR) || (data->severRequest == SEVER_NEAR_BURST)) {
+        s32 limb = FindNearestPart(actor, data);
+        s32 count = data->pieceCount;
+        s32 isHead = limb == (PLAYER_LIMB_HEAD - 1);
+
+        SeverLimb(play, actor, data, limb, isHead, 1.0f);
+        if (isHead && (data->severRequest == SEVER_NEAR_BURST) && (data->pieceCount > count)) {
+            data->pieces[count].isGone = true;
         }
     } else {
         s32 head = FindHead(actor, data);

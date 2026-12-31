@@ -57,6 +57,8 @@ enum {
     STRIKE_END = 12,
     SNAP_FRAMES = 8,
     LEAP_FRAMES = 11,
+    LOST_FRAMES = 600,
+    DEAD_DELAY = 40,
     WILT_FRAMES = 260,
 };
 
@@ -72,6 +74,8 @@ typedef struct {
     s16 frame;
     s16 delay;
     s16 yaw;
+    s16 lost; // Updates since they were last seen
+    u32 key;
     Actor* actor;
     Vec3f pos;
     Vec3f scale;
@@ -326,6 +330,29 @@ s32 Sprout_IsHost(Actor* actor) {
     return false;
 }
 
+s32 Sprout_IsChewing(Actor* actor) {
+    s32 i;
+
+    for (i = 0; i < MAX_HOSTS; i++) {
+        if ((sHosts[i].state == HOST_EATING) && (sHosts[i].actor == actor)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Something of ours grows in there already, so the other plants leave them alone.
+static s32 IsSown(Actor* actor) {
+    s32 i;
+
+    for (i = 0; i < MAX_HOSTS; i++) {
+        if ((sHosts[i].state != HOST_NONE) && (sHosts[i].actor == actor)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 s32 Sprout_IsSprout(Actor* actor) {
     return (actor >= &sSprouts[0].actor) && ((u8*)actor < (u8*)&sSprouts[ALL_SPROUTS]);
 }
@@ -420,7 +447,7 @@ static s32 IsInList(PlayState* play, Actor* actor) {
 }
 
 static s32 StillExists(PlayState* play, Actor* actor) {
-    return IsInList(play, actor) && GetNpcData(actor)->hasEatenBean;
+    return (actor != NULL) && IsInList(play, actor) && GetNpcData(actor)->hasEatenBean;
 }
 
 static void SetActorPos(PlayState* play, Sprout* sprout) {
@@ -541,16 +568,42 @@ static void UpdateHost(PlayState* play, Player* player, Host* host) {
     NpcData* data;
 
     if (!StillExists(play, actor)) {
-        if (sFeed.host != host) { // Otherwise the player has to stop first.
-            host->state = HOST_NONE;
+        if (sFeed.host == host) {
+            return; // The player has to stop first.
         }
-        return;
+        // Whoever the other game takes away and brings back is somebody new to this one.
+        host->actor = actor = (host->state == HOST_WAITING) ? Link_FindActor(play, host->key) : NULL;
+        if (actor == NULL) {
+            if ((host->state != HOST_WAITING) || (++host->lost > LOST_FRAMES)) {
+                host->state = HOST_NONE;
+            }
+            return;
+        }
+        GetNpcData(actor)->hasEatenBean = true;
     }
+    host->lost = 0;
     data = GetNpcData(actor);
     if (data->defeated && (host->state != HOST_SWELLING)) {
-        if (sFeed.host != host) {
-            host->state = HOST_NONE;
+        if (sFeed.host == host) {
+            return;
         }
+        // It also grows in someone who has died in the meantime, if there is enough left.
+        if (host->state == HOST_EATING) {
+            actor->scale = host->scale;
+            host->state = HOST_WAITING;
+            host->delay = DEAD_DELAY;
+        }
+        if (data->isEaten || (actor->draw == NULL) || (actor->scale.x < 0.0001f)) {
+            host->state = HOST_NONE;
+            return;
+        }
+        host->delay = MIN(host->delay, DEAD_DELAY);
+        if ((--host->delay > 0) || !IsSafeToAttack(play, player)) {
+            return;
+        }
+        host->pos = actor->world.pos;
+        host->scale = actor->scale;
+        Burst(play, player, host);
         return;
     }
 
@@ -558,8 +611,8 @@ static void UpdateHost(PlayState* play, Player* player, Host* host) {
         if ((--host->delay > 0) || !IsSafeToAttack(play, player)) {
             return;
         }
-        if (!Reactions_TakeOver(play, actor, NULL) || (data->state == NPC_STATE_DOWNED)) {
-            host->state = HOST_NONE;
+        if (!Reactions_TakeOver(play, actor, NULL)) {
+            host->delay = 20; // Not now
             return;
         }
         host->state = HOST_SWELLING;
@@ -628,8 +681,8 @@ static void UpdateHost(PlayState* play, Player* player, Host* host) {
             Splatter_Jet(&chest, actor->shape.rot.y, 4, 6.0f, 4.0f, 7.0f);
             Blood_SpawnDroplets(play, &chest, 3, 2.0f, 3.0f);
         }
-    } else if (host->frame < 30) {
-        host->state = HOST_NONE; // Dead before it could grow
+    } else if (data->isEaten) {
+        host->state = HOST_NONE;
         return;
     }
     if (host->frame >= SWELL_FRAMES) {
@@ -723,6 +776,7 @@ s32 Sprout_Feed(PlayState* play, Player* player, Actor* actor) {
     bzero(host, sizeof(*host));
     host->state = HOST_EATING;
     host->actor = actor;
+    host->key = Link_GetKey(actor);
     host->scale = actor->scale;
     data->hasEatenBean = true;
     data->state = NPC_STATE_EXECUTED;
@@ -844,7 +898,7 @@ static s32 IsPrey(Actor* actor, Player* player) {
                (actor->colChkInfo.health > 0);
     }
     return (actor->draw != NULL) && !(actor->scale.x < 0.0001f) && IsAttackable(actor, player) && Reactions_IsLiving(actor) &&
-           (GetNpcData(actor)->state != NPC_STATE_EXECUTED) && !Sprout_IsHost(actor);
+           (GetNpcData(actor)->state != NPC_STATE_EXECUTED) && !Sprout_IsHost(actor) && !IsSown(actor);
 }
 
 static void FindPrey(PlayState* play, Player* player, Sprout* sprout) {
@@ -1437,7 +1491,7 @@ static void FindMeal(PlayState* play, Sprout* sprout) {
             f32 dist = Math_Vec3f_DistXZ(&sprout->pos, &actor->world.pos);
 
             if ((dist < best) && (fabsf(actor->world.pos.y - sprout->pos.y) < 60.0f) && (actor != sprout->skipped) &&
-                Feral_CanBeEaten(actor) && !IsWallBetween(play, &sprout->pos, &actor->world.pos, 30.0f)) {
+                Feral_CanBeEaten(actor) && !IsSown(actor) && !IsWallBetween(play, &sprout->pos, &actor->world.pos, 30.0f)) {
                 best = dist;
                 sprout->meal = actor;
             }

@@ -1,6 +1,7 @@
 #include "flesh.h"
 #include "base.h"
 #include "corpses.h"
+#include "link.h"
 
 // Dead people keep reacting: bullets make them jerk and bleed until there is nothing left of them, and the bat knocks them
 // around.
@@ -10,12 +11,25 @@
 #define BULLETS_TO_GIB 15.0f // Of the AK, half a magazine
 #define PELLET_BULLETS 1.2f
 #define BAT_REACH 62.0f
+#define HEAD_RADIUS 14.0f // Of a loose one
+#define LIMB_RADIUS 10.0f
+#define BULLETS_TO_BURST 3.0f // For something loose
+#define BULLETS_TO_SEVER 3.0f
 
 static Actor* sCorpses[MAX_CORPSES];
 static s32 sCorpseCount;
 static s32 sIsListed; // Only true during the update in which the list was made, so it never has anyone who is gone
 static s32 sHasSwungAt;
 static f32 sLastSwingFrame;
+
+static Actor* sLoose[MAX_CORPSES]; // Everyone who has lost something. That can be shot as well.
+static s32 sLooseCount;
+
+static NpcData* GetBodyData(Actor* actor) {
+    NpcData* data = Vest_GetBody(actor); // Another player
+
+    return (data != NULL) ? data : GetNpcData(actor);
+}
 
 static s32 IsBomber(NpcData* data) {
     return data->bomberDraw != NULL;
@@ -32,21 +46,38 @@ static s32 IsCorpse(Actor* actor, NpcData* data) {
     return (data->state == NPC_STATE_DYING) && (data->timer >= 10);
 }
 
+static void List(Actor* actor) {
+    NpcData* data = GetBodyData(actor);
+
+    if ((data == NULL) || (actor->init != NULL) || (actor->update == NULL)) {
+        return;
+    }
+    if ((sCorpseCount < MAX_CORPSES) && IsCorpse(actor, data)) {
+        sCorpses[sCorpseCount++] = actor;
+    }
+    if ((sLooseCount < MAX_CORPSES) && ((data->pieceCount > 0) || (IsBomber(data) && data->headReady))) {
+        sLoose[sLooseCount++] = actor;
+    }
+}
+
 static void ListCorpses(PlayState* play) {
     s32 category;
+    s32 i;
 
     sIsListed = true;
-    sCorpseCount = 0;
+    sCorpseCount = sLooseCount = 0;
+    for (i = 0; i < LINK_PEERS; i++) {
+        Player* friend = Link_GetFriend(i);
+
+        if ((friend != NULL) && (Vest_GetBody(&friend->actor) != NULL)) {
+            List(&friend->actor);
+        }
+    }
     for (category = 0; category < ACTORCAT_MAX; category++) {
         Actor* actor;
 
         for (actor = play->actorCtx.actorLists[category].first; actor != NULL; actor = actor->next) {
-            if (IsCorpse(actor, GetNpcData(actor))) {
-                sCorpses[sCorpseCount++] = actor;
-                if (sCorpseCount == MAX_CORPSES) {
-                    return;
-                }
-            }
+            List(actor);
         }
     }
 }
@@ -106,6 +137,15 @@ static s32 HitsBall(const Vec3f* from, const Vec3f* dir, const Vec3f* center, f3
     return true;
 }
 
+static Vec3f GetBomberHead(NpcData* data) {
+    Vec3f pos;
+
+    pos.x = data->severedNeckPos.x + data->headOffset.x;
+    pos.y = data->severedNeckPos.y + data->headOffset.y;
+    pos.z = data->severedNeckPos.z + data->headOffset.z;
+    return pos;
+}
+
 s32 Corpse_Trace(PlayState* play, const Vec3f* from, const Vec3f* dir, f32* length, GunHit* hit) {
     s32 isHit = false;
     s32 i;
@@ -116,7 +156,7 @@ s32 Corpse_Trace(PlayState* play, const Vec3f* from, const Vec3f* dir, f32* leng
     }
     for (i = 0; i < sCorpseCount; i++) {
         Actor* actor = sCorpses[i];
-        NpcData* data = GetNpcData(actor);
+        NpcData* data = GetBodyData(actor);
         Vec3f points[BODY_POINTS];
         f32 radius = CLAMP(data->dimRadius * 0.55f, 10.0f, 22.0f);
         s32 isThis = false;
@@ -136,6 +176,31 @@ s32 Corpse_Trace(PlayState* play, const Vec3f* from, const Vec3f* dir, f32* leng
         if (isThis) {
             isHit = true;
             hit->actor = actor;
+            hit->piece = PIECE_NONE;
+        }
+    }
+    for (i = 0; i < sLooseCount; i++) {
+        Actor* actor = sLoose[i];
+        NpcData* data = GetBodyData(actor);
+
+        for (k = 0; k < data->pieceCount; k++) {
+            SeveredPiece* piece = &data->pieces[k];
+
+            if (!piece->isHalf && !piece->isGone && !piece->isHeld &&
+                HitsBall(from, dir, &piece->pos, piece->isHead ? HEAD_RADIUS : LIMB_RADIUS, length)) {
+                isHit = true;
+                hit->actor = actor;
+                hit->piece = k;
+            }
+        }
+        if (IsBomber(data) && data->headReady && !data->isHeadGone) {
+            Vec3f head = GetBomberHead(data);
+
+            if (HitsBall(from, dir, &head, HEAD_RADIUS, length)) {
+                isHit = true;
+                hit->actor = actor;
+                hit->piece = PIECE_HEAD;
+            }
         }
     }
     return isHit;
@@ -214,14 +279,197 @@ static void Gib(PlayState* play, Actor* actor, NpcData* data, Vec3f* points) {
     Actor_PlaySfx(actor, NA_SE_EN_CUTBODY);
 }
 
+// What a bullet did, for the other games. The blood is passed on by itself.
+typedef enum { BODY_SEVER, BODY_PIECE, BODY_HEAD, BODY_THROW } BodyPart;
+
+static void Tell(PlayState* play, Actor* actor, BodyPart part, s32 which, s32 what, const Vec3f* velocity, u32 seed) {
+    u32 words[6];
+    s32 owner = 0xFF; // Not a player
+    s32 i;
+
+    if (!Link_CanSend()) {
+        return;
+    }
+    for (i = 0; i < LINK_PEERS; i++) {
+        if ((Link_GetFriend(i) != NULL) && (actor == &Link_GetFriend(i)->actor)) {
+            owner = i;
+        }
+    }
+    words[0] = ((u32)part << 24) | (owner << 16) | ((which & 0xFF) << 8) | (what & 0xFF);
+    words[1] = (owner == 0xFF) ? Link_GetKey(actor) : 0;
+    words[2] = Link_Word(velocity->x);
+    words[3] = Link_Word(velocity->y);
+    words[4] = Link_Word(velocity->z);
+    words[5] = seed;
+    Link_Send(LINK_BODY, words, 6);
+}
+
+// Where he flies from, and how
+void Corpse_TellThrow(Actor* actor) {
+    u32 words[6];
+
+    if (!Link_CanSend()) {
+        return;
+    }
+    words[0] = ((u32)BODY_THROW << 24) | (0xFF << 16) | GetNpcData(actor)->bounces;
+    words[1] = Link_GetKey(actor);
+    words[2] = LINK_PACK((s16)actor->world.pos.x, (s16)actor->world.pos.y);
+    words[3] = LINK_PACK((s16)actor->world.pos.z, actor->world.rot.y);
+    words[4] = Link_Word(actor->speed);
+    words[5] = Link_Word(actor->velocity.y);
+    Link_Send(LINK_BODY, words, 6);
+}
+
+static void MovePiece(SeveredPiece* piece, const Vec3f* velocity) {
+    piece->velocity = *velocity;
+    piece->spinSpeed = 0x1400;
+    piece->isKicked = true;
+}
+
+static void MoveHead(NpcData* data, const Vec3f* velocity) {
+    data->headVelocity = *velocity;
+    data->headSpinSpeed = 0x1400;
+    data->headIsKicked = true;
+}
+
+// A loose head, arm or leg jumps away, and bursts when it had enough.
+static void ShootPiece(PlayState* play, GunHit* hit) {
+    Actor* actor = hit->actor;
+    NpcData* data = GetBodyData(actor);
+    SeveredPiece* piece = NULL;
+    f32 power = hit->isHeavy ? 1.0f : hit->isShotgun ? (hit->count * 0.34f) : (1.01f / BULLETS_TO_BURST);
+    Vec3f velocity;
+    Vec3f pos;
+    s32 isWood = Flesh_GetType(actor) == FLESH_WOOD;
+    s32 canBleed;
+    s32 isGone;
+
+    if (hit->piece == PIECE_HEAD) {
+        if ((data == NULL) || data->isHeadGone) {
+            return;
+        }
+        pos = GetBomberHead(data);
+        isGone = (data->headDamage += power) >= 1.0f;
+        canBleed = true;
+    } else {
+        if ((data == NULL) || (hit->piece >= data->pieceCount) || data->pieces[hit->piece].isGone) {
+            return;
+        }
+        piece = &data->pieces[hit->piece];
+        pos = piece->pos;
+        isGone = (piece->damage += power) >= 1.0f;
+        canBleed = data->canBleed && (data->charred < 0.5f);
+    }
+    if (canBleed) {
+        Blood_SpawnHit(play, &hit->pos);
+        Splatter_Exit(play, &hit->pos, &hit->dir, isGone ? 0.6f : 0.25f, isWood);
+    }
+    velocity.x = (hit->dir.x * 5.5f) + Rand_CenteredFloat(2.0f);
+    velocity.y = 5.0f + (Rand_ZeroOne() * 2.5f);
+    velocity.z = (hit->dir.z * 5.5f) + Rand_CenteredFloat(2.0f);
+    if (isGone) {
+        if (piece != NULL) {
+            piece->isGone = true;
+        } else {
+            data->isHeadGone = true;
+        }
+        if (canBleed) {
+            Splatter_Spray(&pos, 14, 8.0f, 8.0f, 9.0f);
+        }
+        Splatter_ChunksOf(actor, &pos, 7, 8.0f);
+        Actor_PlaySfx(actor, NA_SE_EN_CUTBODY);
+    } else {
+        if (piece != NULL) {
+            MovePiece(piece, &velocity);
+        } else {
+            MoveHead(data, &velocity);
+        }
+        Actor_PlaySfx(actor, NA_SE_PL_BODY_HIT);
+    }
+    Tell(play, actor, (piece != NULL) ? BODY_PIECE : BODY_HEAD, (piece != NULL) ? piece->limb : 0, isGone, &velocity, 0);
+}
+
+// Whether the part of a dead player that was hit comes off
+static SeverRequest ChoosePart(NpcData* data, GunHit* hit, f32 before) {
+    s32 isStrong = hit->isHeavy || (hit->isShotgun && (hit->count >= 4));
+
+    if ((data->severRequest != SEVER_NONE) || !Dismember_IsEnabled() ||
+        (!isStrong && ((s32)(before / BULLETS_TO_SEVER) == (s32)(data->corpseDamage / BULLETS_TO_SEVER)))) {
+        return SEVER_NONE;
+    }
+    return isStrong ? SEVER_NEAR_BURST : SEVER_NEAR;
+}
+
+void Corpse_OnLink(PlayState* play, u32* words) {
+    s32 owner = (words[0] >> 16) & 0xFF;
+    s32 limb = (words[0] >> 8) & 0xFF;
+    s32 what = words[0] & 0xFF;
+    BodyPart part = words[0] >> 24;
+    Actor* actor = (owner == 0xFF) ? Link_FindActor(play, words[1])
+                                   : ((owner < LINK_PEERS) ? Vest_GetBodyOf(play, owner) : NULL);
+    NpcData* data = (actor != NULL) ? GetBodyData(actor) : NULL;
+    Vec3f velocity;
+    s32 i;
+
+    if (data == NULL) {
+        return;
+    }
+    if (part == BODY_THROW) {
+        if ((owner == 0xFF) && (actor->category == ACTORCAT_NPC) && (data->state == NPC_STATE_DYING)) {
+            actor->world.pos.x = LINK_HIGH(words[2]);
+            actor->world.pos.y = LINK_LOW(words[2]);
+            actor->world.pos.z = LINK_HIGH(words[3]);
+            Reactions_ThrowBody(play, actor, LINK_LOW(words[3]), CLAMP(Link_Float(words[4]), 0.0f, 20.0f),
+                                CLAMP(Link_Float(words[5]), -20.0f, 20.0f));
+            if (what > 0) {
+                Reactions_SetBounces(actor);
+            }
+        }
+        return;
+    }
+    velocity.x = CLAMP(Link_Float(words[2]), -20.0f, 20.0f);
+    velocity.y = CLAMP(Link_Float(words[3]), -20.0f, 20.0f);
+    velocity.z = CLAMP(Link_Float(words[4]), -20.0f, 20.0f);
+    if (part == BODY_SEVER) {
+        if ((owner != 0xFF) && (what <= SEVER_NEAR_BURST) && !data->isEaten) {
+            data->severRequest = what;
+            data->linkSeed = words[5];
+            data->severPos.x = Link_Float(words[2]);
+            data->severPos.y = Link_Float(words[3]);
+            data->severPos.z = Link_Float(words[4]);
+            data->gibTimer = (what == SEVER_ALL) ? 3 : data->gibTimer;
+        }
+    } else if (part == BODY_HEAD) {
+        if (IsBomber(data) && data->headReady) {
+            data->isHeadGone |= what != 0;
+            MoveHead(data, &velocity);
+        }
+    } else if (part == BODY_PIECE) {
+        for (i = 0; i < data->pieceCount; i++) {
+            SeveredPiece* piece = &data->pieces[i];
+
+            if ((piece->limb == limb) && !piece->isHalf && !piece->isHeld) {
+                piece->isGone |= what != 0;
+                MovePiece(piece, &velocity);
+            }
+        }
+    }
+}
+
 void Corpse_Shoot(PlayState* play, GunHit* hit) {
     Actor* actor = hit->actor;
-    NpcData* data = GetNpcData(actor);
+    NpcData* data = GetBodyData(actor);
     Vec3f points[BODY_POINTS];
     Vec3f move;
     f32 force = hit->isHeavy ? 7.0f : hit->isShotgun ? (2.5f + (hit->count * 0.5f)) : 2.2f;
     s16 yaw = Math_Atan2S(hit->dir.x, hit->dir.z);
+    s32 isPlayer = Vest_GetBody(actor) != NULL;
+    f32 before;
 
+    if (hit->piece != PIECE_NONE) {
+        ShootPiece(play, hit);
+        return;
+    }
     if (!IsCorpse(actor, data)) {
         return;
     }
@@ -234,15 +482,31 @@ void Corpse_Shoot(PlayState* play, GunHit* hit) {
     }
     Actor_PlaySfx(actor, NA_SE_PL_BODY_HIT);
 
+    move.x = hit->dir.x * force;
+    move.y = 1.5f + (force * 0.5f);
+    move.z = hit->dir.z * force;
+    before = data->corpseDamage;
     data->corpseDamage += hit->isHeavy ? (BULLETS_TO_GIB * 0.5f) : hit->isShotgun ? (hit->count * PELLET_BULLETS) : 1.0f;
     if (data->corpseDamage >= BULLETS_TO_GIB) {
         GetBodyPoints(play, actor, data, points);
         Gib(play, actor, data, points);
+        if (isPlayer) {
+            data->linkSeed = Rand_Next() | 0x10000;
+            Tell(play, actor, BODY_SEVER, 0, SEVER_ALL, &move, data->linkSeed);
+        }
         return;
     }
-    move.x = hit->dir.x * force;
-    move.y = 1.5f + (force * 0.5f);
-    move.z = hit->dir.z * force;
+    if (isPlayer) {
+        SeverRequest part = ChoosePart(data, hit, before);
+
+        if (part != SEVER_NONE) {
+            data->severRequest = part;
+            Math_Vec3f_Diff(&hit->pos, &actor->world.pos, &data->severPos);
+            data->linkSeed = (Rand_Next() & 0xFFFF0000) | 0x10000 | (u16)yaw;
+            Tell(play, actor, BODY_SEVER, 0, part, &data->severPos, data->linkSeed);
+        }
+        return; // Where he lies is up to his own game.
+    }
     Push(play, actor, data, &hit->pos, &move);
 }
 
@@ -253,7 +517,7 @@ static s32 FindReachable(PlayState* play, Player* player, Actor* actor, s32 isAl
     s32 isFound = false;
     s32 i;
 
-    GetBodyPoints(play, actor, GetNpcData(actor), points);
+    GetBodyPoints(play, actor, GetBodyData(actor), points);
     for (i = 0; i < BODY_POINTS; i++) {
         f32 dx = points[i].x - player->actor.world.pos.x;
         f32 dz = points[i].z - player->actor.world.pos.z;
@@ -308,7 +572,7 @@ static void HitWithBat(PlayState* play, Player* player) {
     }
     for (i = 0; i < sCorpseCount; i++) {
         Actor* actor = sCorpses[i];
-        NpcData* data = GetNpcData(actor);
+        NpcData* data = GetBodyData(actor);
         Vec3f point;
         Vec3f move;
         s16 yaw;
@@ -364,7 +628,7 @@ void Corpse_BleedInWater(PlayState* play) {
 
     ListCorpses(play);
     for (i = 0; i < sCorpseCount; i++) {
-        NpcData* data = GetNpcData(sCorpses[i]);
+        NpcData* data = GetBodyData(sCorpses[i]);
         Vec3f points[BODY_POINTS];
 
         if (!data->canBleed && !IsBomber(data)) {

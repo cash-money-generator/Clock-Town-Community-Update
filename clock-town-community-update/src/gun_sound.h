@@ -30,7 +30,8 @@ typedef enum {
     GUN_SOUND_DATA_MAX,
     GUN_SOUND_GUNNER = GUN_SOUND_DATA_MAX, // The AK of someone else
     GUN_SOUND_ROTOR,
-    GUN_SOUND_MAX,
+    GUN_SOUND_CRY, // One for each cry at the same time
+    GUN_SOUND_MAX = GUN_SOUND_CRY + 3,
 } GunSoundId;
 
 typedef struct {
@@ -47,8 +48,10 @@ void GunSound_Play(Vec3f* projectedPos, GunSoundId id, f32 pitch, f32 loudness);
 s32 GunSound_PlayGunner(f32 loudness, f32 pan); // From -1 for the left to 1. Returns false if there is no memory for it.
 s32 GunSound_PlayBeast(GunSoundId id, f32 pitch, f32 loudness, f32 pan); // Returns false without memory
 s32 GunSound_AddRotor(f32 loudness, f32 pan, f32 pitch); // Every frame, for every helicopter. Returns false without memory.
-void GunSound_FadeFlame(void); // Every frame after the flamethrower stops
 s32 GunSound_PlayTap(f32 pitch, f32 loudness, f32 pan); // The same
+void GunSound_FadeFlame(void); // Every frame after the flamethrower stops
+// Of someone without a voice in the game. person is any number that belongs to them. Returns false if it can't be played at all.
+s32 GunSound_PlayCry(const u8* data, s32 sampleCount, f32 rate, u32 person, Vec3f* projectedPos, f32 pitch, f32 loudness, f32 pan);
 void GunSound_PlayExplosion(f32 near); // From 0 to 1
 void GunSound_Preload(void); // The big ones, so that the first shot isn't late
 void GunSound_Update(void);

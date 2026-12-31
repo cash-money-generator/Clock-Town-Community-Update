@@ -1,4 +1,5 @@
 #include "flesh.h"
+#include "brawl.h"
 #include "sneakers.h"
 #include "guns.h"
 #include "recompconfig.h"
@@ -42,6 +43,8 @@ RECOMP_HOOK("Play_Destroy") void SkipDekuIntro_OnPlayDestroy(GameState* thisx) {
     Destruction_Reset();
     Execution_Reset();
     Grab_Reset();
+    Izuna_Reset();
+    Brawl_Reset();
     Burrow_Reset();
     Sprout_Reset();
     Bloody_Reset();

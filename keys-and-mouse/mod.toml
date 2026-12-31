@@ -1,6 +1,6 @@
 [manifest]
 id = "mm_recomp_attack_all_npcs_mouse"
-version = "2.2.1"
+version = "2.3.0"
 display_name = "Keys and Mouse"
 description = """
 Moves the camera with the mouse, and gives everything that normally takes two buttons a key of its own. \
@@ -105,6 +105,13 @@ name = "Key: Gun Wheel"
 description = "Hold it to pick a gun, tap it to put the gun away or take it out. Same as L."
 type = "String"
 default = "G"
+
+[[manifest.config_options]]
+id = "key_emote"
+name = "Key: Emotes"
+description = "Hold it for a wheel with emotes such as waving and sitting, point with the mouse and let go. Same as holding L and pressing B."
+type = "String"
+default = "B"
 
 [[manifest.config_options]]
 id = "key_next_gun"

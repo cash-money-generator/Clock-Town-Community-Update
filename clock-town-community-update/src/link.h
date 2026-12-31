@@ -33,6 +33,7 @@ typedef enum {
     LINK_VEST,      // It went off.
     LINK_POLICE,    // Switched on or off in the debug menu
     LINK_SWITCH_PVP, // The same for hurting each other
+    LINK_BODY,      // A bullet hit someone who is dead, or a loose part. Ignored by older versions.
 } LinkEvent;
 
 // What is remembered of every area. Whoever wasn't there hears about it in the background, wherever they are.
@@ -124,6 +125,13 @@ s32 Vehicle_IsTogether(s32 peer); // In the same vehicle as our own player
 void Vest_OnLink(s32 peer);
 void Vest_ForgetFriend(s32 peer);
 s32 Vest_IsFriendBlownUp(s32 peer);
+s32 Vest_IsFriendDead(s32 peer);
+s32 Vest_IsFriendInPieces(s32 peer);
+// The other players, or our own Link, once they are dead. NULL for everyone else.
+NpcData* Vest_GetBody(Actor* actor);
+Actor* Vest_GetBodyOf(PlayState* play, s32 peer);
+void Corpse_OnLink(PlayState* play, u32* words);
+s32 Link_GetUs(void);
 s32 Vest_DrawFriend(Actor* friend, PlayState* play, ActorFunc draw);
 void Pvp_OnHit(PlayState* play, Player* player, u32* words);
 s32 Vehicle_GetPose(Player* player);
@@ -169,11 +177,11 @@ void Gore_MarkKnown(u8 set, u8 clear);
 void Destruction_Tell(void);
 void Destruction_Learn(PlayState* play, MemoryKind kind, void* data, s32 bytes);
 void Destruction_MarkKnown(u8 set, u8 clear);
-void Destruction_StartOver(s32 scene);
+void Destruction_StartOver(void);
 void Carve_Tell(void);
 void Carve_Learn(PlayState* play, void* data, s32 bytes);
 void Carve_MarkKnown(u8 set, u8 clear);
-void Carve_ForgetElsewhere(s32 scene);
+void Carve_StartOver(void);
 void TreeFire_Tell(void);
 void TreeFire_Learn(void* data, s32 bytes);
 void TreeFire_MarkKnown(u8 set, u8 clear);

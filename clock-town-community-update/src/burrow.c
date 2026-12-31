@@ -19,18 +19,17 @@ void Player_Action_94(Player* player, PlayState* play); // Flying with a flower 
 
 #define REACH 62.0f
 #define HOLD_FRAMES 6
-#define STAND_DISTANCE 38.0f
 #define DEKU_LENGTH 34.0f
 #define HIDDEN -3900.0f // Like in a flower: the player isn't drawn from this depth on
 
 // Frames, at 20 a second
 enum {
-    WIND_UP = 8,
-    LEAP_END = 15,
-    IN_END = 22,
-    BURST_MIN = 34,
-    CHARGED = 50,
-    BURST_MAX = 72,
+    WIND_UP = 4,
+    LEAP_END = 9,
+    IN_END = 14,
+    BURST_MIN = 19,
+    CHARGED = 32,
+    BURST_MAX = 48,
 };
 
 static struct {
@@ -151,7 +150,7 @@ static void UpdateCamera(PlayState* play) {
     f32 dist = 135.0f - (swell * 30.0f);
     Vec3f at = sBurrow.victimPos;
     Vec3f eye;
-    f32 k = 0.2f + (0.2f * Ease(sBurrow.frame / 14.0f));
+    f32 k = 0.3f + (0.2f * Ease(sBurrow.frame / 9.0f));
 
     at.x -= Math_SinS(sBurrow.yaw) * 14.0f * (1.0f - swell);
     at.y += sBurrow.height + 4.0f;
