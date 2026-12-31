@@ -1,4 +1,5 @@
-#include "base.h"
+#include "link.h"
+#include "recomputils.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
 #include "z64shrink_window.h"
 
@@ -108,6 +109,9 @@ static void Explode(PlayState* play, Player* player) {
     gSaveContext.save.saveInfo.playerData.health = 0;
     sVest.phase = VEST_BLOWN_UP;
     sVest.timer = 0;
+    if (Link_CanSend()) {
+        Link_Send(LINK_VEST, NULL, 0);
+    }
 }
 
 // The same as when the player dies in any other way, except that a fairy can't put him back together.
@@ -155,6 +159,68 @@ static void UpdateFuse(PlayState* play, Player* player) {
     if (sVest.timer >= FUSE_FRAMES) {
         Explode(play, player);
     }
+}
+
+// ---- Of someone else ----
+
+static NpcData* sTheirPieces[LINK_PEERS];
+static u8 sIsTheirsGone[LINK_PEERS];
+static s16 sTheirFrames[LINK_PEERS];
+
+// Nothing of him is left but the pieces, until he is back.
+s32 Vest_IsFriendBlownUp(s32 peer) {
+    return sIsTheirsGone[peer];
+}
+
+void Vest_ForgetFriend(s32 peer) {
+    sIsTheirsGone[peer] = false;
+}
+
+void Vest_OnLink(s32 peer) {
+    if (sTheirPieces[peer] == NULL) {
+        sTheirPieces[peer] = recomp_alloc(sizeof(NpcData));
+        if (sTheirPieces[peer] == NULL) {
+            return;
+        }
+    }
+    bzero(sTheirPieces[peer], sizeof(NpcData));
+    sIsTheirsGone[peer] = true;
+    sTheirFrames[peer] = 0;
+}
+
+// Returns whether he was drawn.
+s32 Vest_DrawFriend(Actor* friend, PlayState* play, ActorFunc draw) {
+    Player* player = (Player*)friend;
+    NpcData* data = sTheirPieces[gLinkPeer];
+    static Vec3f sParts[PLAYER_BODYPART_MAX];
+    s32 i;
+
+    if (!sIsTheirsGone[gLinkPeer]) {
+        return false;
+    }
+    if (sTheirFrames[gLinkPeer] == 0) {
+        sTheirFrames[gLinkPeer] = 1;
+        data->defeated = true;
+        data->state = NPC_STATE_DYING;
+        data->canBleed = true;
+        data->dimRadius = 18;
+        data->dimHeight = 44;
+        data->severRequest = SEVER_ALL;
+    }
+    data->skelAnime = &player->skelAnime;
+    data->originalDraw = draw;
+    for (i = 0; i < PLAYER_BODYPART_MAX; i++) {
+        sParts[i] = player->bodyPartsPos[i];
+    }
+    player->stateFlags3 |= PLAYER_STATE3_1; // Don't put the feet on the ground
+    Dismember_Draw(friend, play, data);
+    data->isEaten = true;
+    // His name stays where he was, and there are no feet to have a shadow.
+    for (i = 0; i < PLAYER_BODYPART_MAX; i++) {
+        player->bodyPartsPos[i] = sParts[i];
+    }
+    friend->shape.feetPos[0].y = friend->shape.feetPos[1].y = BGCHECK_Y_MIN;
+    return true;
 }
 
 static s32 IsInterrupted(PlayState* play) {

@@ -366,6 +366,8 @@ static s32 sNextDebris;
 #define MAX_RUBBLE 224
 #define RUBBLE_SCALE 16.0f
 #define GRAIN_SIZE 32
+#define REST_HELD 10000    // Stuck in a wall
+#define REST_UNKNOWN 10001 // It came from another game
 
 typedef struct {
     s16 scene; // -1 if it's empty
@@ -378,6 +380,10 @@ typedef struct {
     f32 radius;
     f32 drop; // How high it still is above the ground
     f32 fall;
+    s16 rest[CHUNKS]; // How high each one lies above the ground, or one of the values below
+    s16 left[CHUNKS]; // How far it still has to fall, in the units of its corners
+    s16 speed[CHUNKS];
+    u32 falling;      // A bit for each
     Vec3f pos;
     Vtx vtx[CHUNKS * 8];
     Gfx dl[((CHUNKS / 4) * (1 + (4 * 6))) + 1];
@@ -463,9 +469,11 @@ void Destruction_Forget(u32 time) {
 }
 
 static s32 sJobCount;
+static s32 sSettleCount;
+static void DropChunks(Rubble* rubble);
 
 void Destruction_ForgetAll(void) {
-    sJobCount = 0;
+    sJobCount = sSettleCount = 0;
     Carve_ForgetAll();
     ClearMarks();
 }
@@ -475,7 +483,7 @@ void Destruction_ForgetAll(void) {
 void Destruction_Reset(void) {
     s32 i;
 
-    sJobCount = 0;
+    sJobCount = sSettleCount = 0;
     Carve_Reset();
     for (i = 0; i < MAX_TREES; i++) {
         sTrees[i].actor = NULL;
@@ -488,6 +496,9 @@ void Destruction_Reset(void) {
     }
     for (i = 0; i < MAX_RUBBLE; i++) {
         sRubble[i].drop = 0.0f;
+        while ((sRubble[i].scene >= 0) && (sRubble[i].falling != 0)) {
+            DropChunks(&sRubble[i]);
+        }
     }
     sIsNewVisit = true;
     for (i = 0; i < MAX_BLASTS; i++) {
@@ -1117,6 +1128,7 @@ static void MakeRubbleDL(Rubble* rubble) {
 
 static Rubble* NewRubble(PlayState* play, s32 owner, Vec3f* pos, f32 drop) {
     Rubble* rubble = &sRubble[sNextRubble];
+    s32 i;
 
     sNextRubble = (sNextRubble + 1) % MAX_RUBBLE;
     if (sGrainTex[1] == 0) {
@@ -1135,6 +1147,10 @@ static Rubble* NewRubble(PlayState* play, s32 owner, Vec3f* pos, f32 drop) {
     rubble->pos = *pos;
     rubble->drop = drop;
     rubble->fall = 0.0f;
+    rubble->falling = 0;
+    for (i = 0; i < CHUNKS; i++) {
+        rubble->rest[i] = REST_UNKNOWN;
+    }
     return rubble;
 }
 
@@ -1180,6 +1196,29 @@ static void AddChunk(Rubble* rubble, Vec3f* pos, Vec3f* size, s16 yaw, s16 pitch
     rubble->count++;
 }
 
+static f32 GetLowest(Rubble* rubble, s32 chunk) {
+    s32 lowest = 0x7FFF;
+    s32 i;
+
+    for (i = 0; i < 8; i++) {
+        lowest = MIN(lowest, rubble->vtx[(chunk * 8) + i].v.ob[1]);
+    }
+    return rubble->pos.y + (lowest / RUBBLE_SCALE);
+}
+
+// The last one that was added lies on this ground, or on others that do.
+static void SetRest(Rubble* rubble, f32 floorY) {
+    if (rubble->count > 0) {
+        rubble->rest[rubble->count - 1] = GetLowest(rubble, rubble->count - 1) - floorY;
+    }
+}
+
+static void SetHeld(Rubble* rubble) {
+    if (rubble->count > 0) {
+        rubble->rest[rubble->count - 1] = REST_HELD;
+    }
+}
+
 static s32 FindFloor(PlayState* play, Vec3f* pos) {
     CollisionPoly* poly;
     s32 bgId;
@@ -1204,6 +1243,7 @@ static void AddStump(PlayState* play, s32 owner, f32 x, f32 y, f32 z, f32 radius
     }
     rubble = NewRubble(play, owner, &pos, 0.0f);
     AddChunk(rubble, &pos, &size, (s16)Rand_CenteredFloat(0x1000), 0x4000, 0, material, 0.15f);
+    SetRest(rubble, pos.y);
     // Long splinters
     for (i = 0; i < 3; i++) {
         Vec3f at = pos;
@@ -1212,6 +1252,7 @@ static void AddStump(PlayState* play, s32 owner, f32 x, f32 y, f32 z, f32 radius
         at.x += Rand_CenteredFloat(radius * 1.3f);
         at.z += Rand_CenteredFloat(radius * 1.3f);
         AddChunk(rubble, &at, &thin, (s16)Rand_CenteredFloat(60000.0f), 0x4000 + (s16)Rand_CenteredFloat(0x700), 0, material, 0.3f);
+        SetRest(rubble, pos.y);
     }
 }
 
@@ -1250,6 +1291,7 @@ static void AddPile(PlayState* play, s32 owner, Vec3f* min, Vec3f* max, s32 mate
         s16 roll = (s16)Rand_CenteredFloat(0x1800);
         Vec3f pos;
         Vec3f size;
+        f32 floorY;
 
         pos.x = center.x + (halfX * x * 1.05f);
         pos.y = min->y + 5.0f;
@@ -1257,6 +1299,7 @@ static void AddPile(PlayState* play, s32 owner, Vec3f* min, Vec3f* max, s32 mate
         if (!FindFloor(play, &pos)) {
             continue;
         }
+        floorY = pos.y;
         if (rubble == NULL) {
             rubble = NewRubble(play, owner, &pos, CLAMP(((min->y + max->y) * 0.5f) - pos.y, 10.0f, 160.0f));
         }
@@ -1281,6 +1324,7 @@ static void AddPile(PlayState* play, s32 owner, Vec3f* min, Vec3f* max, s32 mate
         }
         pos.y += (height * middle * Rand_ZeroOne()) + (size.y * 0.7f) + (size.z * fabsf(Math_SinS(pitch)) * 0.6f);
         AddChunk(rubble, &pos, &size, (s16)Rand_CenteredFloat(65000.0f), pitch, roll, material, (shape == DEBRIS_ROCK) ? 0.45f : 0.12f);
+        SetRest(rubble, floorY);
         if (rubble->count >= CHUNKS) {
             rubble = NULL;
         }
@@ -1327,12 +1371,204 @@ static void AddRubble(PlayState* play, s32 owner, Vec3f* min, Vec3f* max, s32 ty
     }
 }
 
+// Whatever something lies on can be blown away, and so can the wall that it's stuck in. Then it falls down as well. That is
+// looked at after everything that breaks, a little later, when the game knows about the new holes.
+#define MAX_SETTLES 16
+#define SETTLE_WAIT 4
+#define SETTLE_TIME (2 * 46875) // 2 ms per update
+#define EVERYWHERE 100000.0f
+
+typedef struct {
+    Vec3f pos;
+    f32 radius;
+    s16 wait;
+    s16 next; // Which one is looked at next
+} Settle;
+
+static Settle sSettles[MAX_SETTLES];
+static s32 sSettleCount;
+
+u32 osGetCount(void);
+
+static void AddSettle(Vec3f* pos, f32 radius, s32 wait) {
+    Settle* settle;
+    s32 i;
+
+    // One for all explosions at the same place
+    for (i = 0; i < sSettleCount; i++) {
+        settle = &sSettles[i];
+        if ((settle->radius < EVERYWHERE) && (Math_Vec3f_DistXYZ(&settle->pos, pos) < 40.0f)) {
+            settle->radius = MAX(settle->radius, radius + 40.0f);
+            settle->wait = wait;
+            settle->next = 0;
+            return;
+        }
+    }
+    if (sSettleCount >= MAX_SETTLES) {
+        return;
+    }
+    settle = &sSettles[sSettleCount++];
+    settle->pos = *pos;
+    settle->radius = radius;
+    settle->wait = wait;
+    settle->next = 0;
+}
+
+// Whether there is any wall, beam or edge right next to it
+static s32 IsHeld(PlayState* play, Vec3f* center) {
+    s32 i;
+
+    for (i = 0; i < 24; i++) {
+        s16 yaw = i * 0x2000;
+        f32 x = Math_SinS(yaw) * 13.0f;
+        f32 z = Math_CosS(yaw) * 13.0f;
+        f32 y = center->y + (((i / 8) - 1) * 7.0f);
+        Vec3f from = { center->x - x, y, center->z - z };
+        Vec3f to = { center->x + x, y, center->z + z };
+        Vec3f hit;
+        CollisionPoly* poly;
+        s32 isDrawn;
+        s32 bgId;
+
+        if (Surface_LineTest(play, &from, &to, &hit, &poly, &bgId, false, &isDrawn)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void SettleChunk(PlayState* play, Rubble* rubble, s32 chunk, Settle* settle) {
+    Vec3f center = { 0.0f, 0.0f, 0.0f };
+    Vec3f above;
+    CollisionPoly* poly;
+    s16 rest = rubble->rest[chunk];
+    f32 lowest;
+    f32 gap;
+    s32 bgId;
+    s32 i;
+
+    if (rubble->falling & (1 << chunk)) {
+        return;
+    }
+    for (i = 0; i < 8; i++) {
+        center.x += rubble->vtx[(chunk * 8) + i].v.ob[0] * (0.125f / RUBBLE_SCALE);
+        center.y += rubble->vtx[(chunk * 8) + i].v.ob[1] * (0.125f / RUBBLE_SCALE);
+        center.z += rubble->vtx[(chunk * 8) + i].v.ob[2] * (0.125f / RUBBLE_SCALE);
+    }
+    center.x += rubble->pos.x;
+    center.y += rubble->pos.y;
+    center.z += rubble->pos.z;
+    if ((settle->radius < EVERYWHERE) ? (Math_Vec3f_DistXYZ(&center, &settle->pos) > settle->radius) : (rest == REST_HELD)) {
+        return;
+    }
+    above = center;
+    above.y += 5.0f;
+    lowest = GetLowest(rubble, chunk);
+    gap = lowest - BgCheck_EntityRaycastFloor3(&play->colCtx, &poly, &bgId, &above);
+    if (rest >= REST_HELD) {
+        if ((gap < 12.0f) || IsHeld(play, &center)) {
+            return;
+        }
+        rest = 0;
+    }
+    gap -= rest;
+    if (gap < 3.0f) {
+        return;
+    }
+    rubble->rest[chunk] = rest;
+    if (gap > 700.0f) {
+        gap = 700.0f; // Out of sight, below everything
+    }
+    rubble->falling |= 1 << chunk;
+    rubble->left[chunk] = CLAMP(gap * RUBBLE_SCALE, 1.0f, 32000.0f);
+    rubble->speed[chunk] = 0;
+    rubble->radius += gap;
+}
+
+static void RunSettles(PlayState* play) {
+    u32 start = osGetCount();
+    Settle* settle = &sSettles[0];
+    s32 i;
+
+    for (i = 0; i < sSettleCount; i++) {
+        sSettles[i].wait = MAX(sSettles[i].wait - 1, 0);
+    }
+    if ((sSettleCount == 0) || (settle->wait > 0)) {
+        return;
+    }
+    if (settle->next == 0) {
+        // Those that fly around and have come to rest just go on.
+        for (i = 0; i < MAX_DEBRIS; i++) {
+            Debris* debris = &sDebris[i];
+
+            if (debris->isResting && (Math_Vec3f_DistXYZ(&debris->pos, &settle->pos) < settle->radius)) {
+                debris->isResting = false;
+                debris->velocity.x = debris->velocity.y = debris->velocity.z = 0.0f;
+                debris->spin.x = debris->spin.y = 0;
+                debris->checkedPos = debris->pos;
+            }
+        }
+    }
+    if (settle->radius < EVERYWHERE) {
+        Carve_BeginNear(play, &settle->pos, settle->radius + 60.0f);
+    }
+    while (settle->next < (MAX_RUBBLE * CHUNKS)) {
+        Rubble* rubble = &sRubble[settle->next / CHUNKS];
+        s32 chunk = settle->next % CHUNKS;
+
+        if ((rubble->scene != play->sceneId) || (chunk >= rubble->count) ||
+            (Math_Vec3f_DistXYZ(&rubble->pos, &settle->pos) > (settle->radius + rubble->radius))) {
+            settle->next += CHUNKS - chunk;
+            continue;
+        }
+        SettleChunk(play, rubble, chunk, settle);
+        settle->next++;
+        if ((osGetCount() - start) > SETTLE_TIME) {
+            break;
+        }
+    }
+    Carve_EndNear(play);
+    if (settle->next >= (MAX_RUBBLE * CHUNKS)) {
+        sSettleCount--;
+        for (i = 0; i < sSettleCount; i++) {
+            sSettles[i] = sSettles[i + 1];
+        }
+    }
+}
+
+static void DropChunks(Rubble* rubble) {
+    s32 chunk;
+    s32 i;
+
+    for (chunk = 0; chunk < rubble->count; chunk++) {
+        s32 step;
+
+        if (!(rubble->falling & (1 << chunk))) {
+            continue;
+        }
+        rubble->speed[chunk] = MIN(rubble->speed[chunk] + (s32)(2.2f * RUBBLE_SCALE), (s32)(40.0f * RUBBLE_SCALE));
+        step = MIN(rubble->speed[chunk], rubble->left[chunk]);
+        rubble->left[chunk] -= step;
+        for (i = 0; i < 8; i++) {
+            Vtx* vtx = &rubble->vtx[(chunk * 8) + i];
+
+            vtx->v.ob[1] = MAX(vtx->v.ob[1] - step, -0x7FFF);
+        }
+        if (rubble->left[chunk] <= 0) {
+            rubble->falling &= ~(1 << chunk);
+        }
+    }
+}
+
 static void UpdateRubble(PlayState* play) {
     s32 i;
 
     for (i = 0; i < MAX_RUBBLE; i++) {
         Rubble* rubble = &sRubble[i];
 
+        if ((rubble->scene == play->sceneId) && (rubble->falling != 0)) {
+            DropChunks(rubble);
+        }
         if ((rubble->scene != play->sceneId) || (rubble->drop <= 0.0f)) {
             continue;
         }
@@ -1771,6 +2007,7 @@ static void Break(PlayState* play, s32 index, Vec3f* from, f32 force) {
         Piece* piece = &sPieces[breakable->first + i];
         Vec3f min;
         Vec3f max;
+        Vec3f middle;
 
         if (sStates[TOWER].isBroken && IsTowerRope(breakable->first + i)) {
             continue; // Already fell down together with the tower
@@ -1784,6 +2021,10 @@ static void Break(PlayState* play, s32 index, Vec3f* from, f32 force) {
                                                                              : breakable->material,
                 from, force);
         AddRubble(play, index, &min, &max, piece->type, breakable->material, from);
+        middle.x = (min.x + max.x) * 0.5f;
+        middle.y = (min.y + max.y) * 0.5f;
+        middle.z = (min.z + max.z) * 0.5f;
+        AddSettle(&middle, (Math_Vec3f_DistXYZ(&min, &max) * 0.5f) + 30.0f, SETTLE_WAIT);
         if (i == 0) {
             center.x = (min.x + max.x) * 0.5f;
             center.y = (min.y + max.y) * 0.5f;
@@ -2487,6 +2728,7 @@ static void ScatterWall(PlayState* play, Vec3f* pos, Vec3f* normal, s32 material
             }
             AddChunk(rubble, &rim[i], &size, (s16)Rand_CenteredFloat(65535.0f), (s16)Rand_CenteredFloat(0x2000),
                      (s16)Rand_CenteredFloat(0x2000), material, 0.4f);
+            SetHeld(rubble);
         }
         if (material == MATERIAL_STONE) {
             // Broken beams stick out of the wall.
@@ -2507,6 +2749,7 @@ static void ScatterWall(PlayState* play, Vec3f* pos, Vec3f* normal, s32 material
                 at.z = edge->z + ((pos->z - edge->z) * 0.12f) - (normal->z * size.z * 0.7f);
                 AddChunk(rubble, &at, &size, yaw + (s16)Rand_CenteredFloat(0x2800), (s16)Rand_CenteredFloat(0x1800),
                          (s16)Rand_CenteredFloat(0x4000), MATERIAL_WOOD, 0.2f);
+                SetHeld(rubble);
             }
         }
     }
@@ -2588,8 +2831,6 @@ static s32 FindNearWall(PlayState* play, Vec3f* pos, f32 dist, Vec3f* hit, Colli
 // fire and the smoke.
 #define MAX_JOBS 24
 #define JOB_TIME (5 * 46875) // 5 ms
-
-u32 osGetCount(void);
 
 typedef enum { JOB_WALL, JOB_WALL_SOOT, JOB_GROUND, JOB_GROUND_SOOT, JOB_SOOT, JOB_DONE } JobStep;
 
@@ -2763,6 +3004,7 @@ static void RunJobs(PlayState* play) {
     while (sJobCount > 0) {
         DoStep(play, &sJobs[0]);
         if (sJobs[0].step >= JOB_DONE) {
+            AddSettle(&sJobs[0].pos, sJobs[0].isBig ? 170.0f : 115.0f, SETTLE_WAIT);
             sJobCount--;
             for (i = 0; i < sJobCount; i++) {
                 sJobs[i] = sJobs[i + 1];
@@ -3185,6 +3427,10 @@ void Destruction_Update(PlayState* play) {
     // What was broken before is still broken.
     if ((play->roomCtx.status == 0) && (play->roomCtx.curRoom.segment != NULL)) {
         UpdateTower(play);
+        if (sIsNewVisit) {
+            // What came from another game may have been told before something else blew up.
+            AddSettle(&player->actor.world.pos, EVERYWHERE, 60);
+        }
         sIsNewVisit = false;
         HideGone(play);
         for (i = 0; i < ARRAY_COUNT(sBreakables); i++) {
@@ -3201,6 +3447,9 @@ void Destruction_Update(PlayState* play) {
         CheckContact(play, player);
         Carve_Update(play); // Something that broke may have put everything back.
         RunJobs(play);
+        if (sJobCount == 0) {
+            RunSettles(play);
+        }
     }
     UpdateDebris(play);
     UpdateRubble(play);

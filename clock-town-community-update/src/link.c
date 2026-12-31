@@ -11,7 +11,7 @@
 #define SPLAT_WORDS 5
 #define UNSEEN_TICKS 60
 
-enum { FLAG_CONNECTED = 1, FLAG_HERE = 2, FLAG_JOINED = 4, FLAG_US = 8, FLAG_SHARES = 16 };
+enum { FLAG_CONNECTED = 1, FLAG_HERE = 2, FLAG_JOINED = 4, FLAG_US = 8, FLAG_SHARES = 16, FLAG_PVP = 32 };
 
 // The further, the worse
 typedef enum { PHASE_NORMAL, PHASE_PANIC, PHASE_FIGHT, PHASE_DOWNED, PHASE_DEAD, PHASE_GONE } Phase;
@@ -84,6 +84,58 @@ static const Shared sShared[] = {
 #define SHARED_COUNT ((s32)ARRAY_COUNT(sShared))
 static u32 sTheirSettings[ARRAY_COUNT(sShared)];
 static u8 sHasSettings;
+static u8 sIsPvp;    // The setting of our own two player mod
+static u8 sIsHostPvp; // And of the host, for whoever has joined
+
+// Switched on or off in the debug menu, by anyone. It lasts until the setting changes or everybody has left.
+static s8 sPvpSwitch = -1;
+static u8 sSwitchedPvp;
+
+s32 Link_IsPvp(void) {
+    s32 setting = sHasJoined ? sIsHostPvp : sIsPvp;
+
+    if (setting != sSwitchedPvp) {
+        sSwitchedPvp = setting;
+        sPvpSwitch = -1;
+    }
+    return (sPvpSwitch >= 0) ? sPvpSwitch : setting;
+}
+
+static void SetPvpSwitch(s32 isOn) {
+    Link_IsPvp();
+    sPvpSwitch = isOn != 0;
+}
+
+void Link_SwitchPvp(s32 isOn) {
+    u32 word = isOn;
+
+    SetPvpSwitch(isOn);
+    Link_Send(LINK_SWITCH_PVP, &word, 1);
+}
+
+// Whether anyone else is connected, wherever they are
+s32 Link_IsTogether(void) {
+    s32 i;
+
+    for (i = 0; i < LINK_PEERS; i++) {
+        if (sIsSame[i] && (sFlags[i] & FLAG_CONNECTED)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void SendRules(s32 peer) {
+    static u8 sSent;
+    u32 rules = sIsPvp;
+
+    if (peer >= 0) {
+        Link_SendTo(peer, LINK_RULES, &rules, 1);
+    } else if (sSent != sIsPvp) {
+        sSent = sIsPvp;
+        Link_Send(LINK_RULES, &rules, 1);
+    }
+}
 
 static s32 IsSameText(const char* a, const char* b) {
     while ((*a != 0) && (*a == *b)) {
@@ -1070,6 +1122,7 @@ RECOMP_EXPORT void AttackNpcs_LinkPeer(s32 peer, Player* friend, u32 flags, u32 
     wasHere = IsHere(peer);
     sHasJoined = (flags & FLAG_JOINED) != 0;
     sIsSharing = (flags & FLAG_SHARES) != 0;
+    sIsPvp = (flags & FLAG_PVP) != 0;
     if (flags & FLAG_US) {
         sUs = peer;
     }
@@ -1080,11 +1133,13 @@ RECOMP_EXPORT void AttackNpcs_LinkPeer(s32 peer, Player* friend, u32 flags, u32 
         sIsSame[peer] = false;
         if (peer == 0) {
             sHasSettings = false;
+            sIsHostPvp = false;
         }
         sFlags[peer] = 0;
         sSessions[peer] = session;
         sHereTicks[peer] = 0;
         sAge[peer] = 0;
+        Vest_ForgetFriend(peer);
         UnseeAll(peer);
         if (!(flags & FLAG_CONNECTED)) {
             return;
@@ -1095,6 +1150,17 @@ RECOMP_EXPORT void AttackNpcs_LinkPeer(s32 peer, Player* friend, u32 flags, u32 
 
             Link_SendTo(peer, LINK_CLOCK, &isStopped, 1);
             SendSettings(peer);
+            SendRules(peer);
+            if (Wanted_GetSwitch() >= 0) {
+                u32 isOn = Wanted_GetSwitch();
+
+                Link_SendTo(peer, LINK_POLICE, &isOn, 1);
+            }
+            if ((Link_IsPvp() != sIsPvp) || (sPvpSwitch >= 0)) {
+                u32 isOn = Link_IsPvp();
+
+                Link_SendTo(peer, LINK_SWITCH_PVP, &isOn, 1);
+            }
         }
     }
     sAge[peer]++;
@@ -1102,6 +1168,7 @@ RECOMP_EXPORT void AttackNpcs_LinkPeer(s32 peer, Player* friend, u32 flags, u32 
     sFriends[peer] = friend;
     if (!IsHere(peer)) {
         sHereTicks[peer] = 0;
+        Vest_ForgetFriend(peer);
         if (wasHere) {
             UnseeAll(peer);
         }
@@ -1126,12 +1193,21 @@ RECOMP_EXPORT void AttackNpcs_LinkUpdate(PlayState* play) {
         isAnyoneThere |= sFlags[i] != 0;
     }
     if (!isAnyoneThere) {
+        sPvpSwitch = -1;
         sHead = sTail = 0;
         sSplatCount = 0;
         return;
     }
     if (!sHasJoined && ((sCount++ % 40) == 0)) {
         SendSettings(-1);
+    }
+    if (!sHasJoined) {
+        SendRules(-1);
+    }
+    for (i = 0; i < LINK_PEERS; i++) {
+        if (sIsSame[i] && (sFlags[i] & FLAG_CONNECTED)) {
+            Bloody_TellFriend(i);
+        }
     }
     if (player != NULL) {
         TellAll();
@@ -1173,12 +1249,19 @@ RECOMP_EXPORT void AttackNpcs_LinkGive(PlayState* play, u32* words, s32 size, s3
         sIsSame[peer] = words[1] == LINK_BUILD;
         if (sIsSame[peer]) {
             StartTelling(play, peer);
+            Bloody_Meet(peer);
         }
         return;
     }
     if (event == LINK_MEMORY) {
         if (sIsSame[peer]) {
             Learn(play, &words[1], size, peer);
+        }
+        return;
+    }
+    if (event == LINK_BLOOD) {
+        if (sIsSame[peer]) {
+            Bloody_OnFriend(peer, &words[1], size);
         }
         return;
     }
@@ -1189,6 +1272,20 @@ RECOMP_EXPORT void AttackNpcs_LinkGive(PlayState* play, u32* words, s32 size, s3
             }
             sHasSettings = true;
         }
+        return;
+    }
+    if (event == LINK_RULES) {
+        if (sHasJoined && (peer == 0) && (size == 1)) {
+            sIsHostPvp = words[1] != 0;
+        }
+        return;
+    }
+    if (event == LINK_SWITCH_PVP) {
+        SetPvpSwitch(words[1] != 0);
+        return;
+    }
+    if (event == LINK_POLICE) {
+        Wanted_Switch(words[1] != 0);
         return;
     }
     if (event == LINK_CLOCK) {
@@ -1268,6 +1365,14 @@ RECOMP_EXPORT void AttackNpcs_LinkGive(PlayState* play, u32* words, s32 size, s3
             break;
         case LINK_TRACER:
             Army_OnTracer(play, words);
+            break;
+        case LINK_VEST:
+            Vest_OnLink(peer);
+            break;
+        case LINK_PVP:
+            if (size == 2) {
+                Pvp_OnHit(play, player, words);
+            }
             break;
         case LINK_HURT:
             if (IsSafeToAttack(play, player) && (player->invincibilityTimer == 0)) {

@@ -10,6 +10,7 @@
 #include "chat.h"
 #include "goods.h"
 #include "horse.h"
+#include "maps.h"
 
 // Shows the other player. Everybody's own Link stays exactly as it is in the normal game: he is only looked at here, and
 // what the other game says about its own Link is drawn as a second one.
@@ -550,6 +551,7 @@ RECOMP_HOOK_RETURN("Play_Update") void Friend_AfterPlayUpdate(void) {
         Share_DescribePose(player);
         Describe(play, player, sOwn);
         World_DescribeClock(sOwn);
+        Maps_SetOwn(play->sceneId);
     } else {
         sOwn[ST_SCENE] = (u32)-1;
     }
@@ -561,6 +563,8 @@ RECOMP_HOOK_RETURN("Play_Update") void Friend_AfterPlayUpdate(void) {
         if (!has) {
             sWords[ST_SCENE] = (u32)-1;
         }
+        Maps_SetPlace(gPeer, (s32)sWords[ST_SCENE], WordFloat(sWords[ST_X]), WordFloat(sWords[ST_Y]), WordFloat(sWords[ST_Z]),
+                      LOW(sWords[ST_ROT_XY]));
         sIsShown = has && (sTicksHere > 10) && (sOwn[ST_SCENE] != (u32)-1) && (sWords[ST_SCENE] == sOwn[ST_SCENE]) &&
                    CheckWords(sWords);
         if (sIsShown) {

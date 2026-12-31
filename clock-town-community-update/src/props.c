@@ -180,6 +180,7 @@ RECOMP_HOOK("Player_Draw") void Props_BeforePlayerDraw(Actor* thisx, PlayState* 
         SwapModels(Props_HasBat(sDrawn));
     }
     if (sIsFriend) {
+        Bloody_BeforePlayerDraw(play, sDrawn);
         Guns_BeforePlayerDraw(play, sDrawn);
         return;
     }
@@ -200,7 +201,7 @@ static void Remember(PropPlace place) {
 
 RECOMP_HOOK("Player_PostLimbDrawGameplay") void Props_AfterLimb(PlayState* play, s32 limbIndex, Gfx** dList1, Gfx** dList2) {
     Dismember_IgnoreLimbs(true);
-    if ((sDrawn != NULL) && !sIsFriend) {
+    if (sDrawn != NULL) {
         Bloody_AfterLimb(limbIndex, *dList1, *dList2);
     }
     // Limbs without a model are hidden, for example in first person.
@@ -261,6 +262,7 @@ static void FinishPlayer(void) {
     sDrawn = NULL;
     if (sIsFriend && (player != NULL)) {
         Guns_AfterPlayerDraw(play, player);
+        Bloody_AfterFriendDraw(play, player);
     } else if (player != NULL) {
         Guns_AfterPlayerDraw(play, player);
         Execution_AfterPlayerDraw(player);
@@ -268,7 +270,7 @@ static void FinishPlayer(void) {
         BloodBottle_AfterPlayerDraw();
         Bloody_AfterPlayerDraw(play, player);
     }
-    if ((player == NULL) || (!sIsFriend && Vest_IsBlownUp())) {
+    if ((player == NULL) || (sIsFriend ? Vest_IsFriendBlownUp(gLinkPeer) : Vest_IsBlownUp())) {
         return;
     }
     hasVest = IsWearing(player, PLAYER_MASK_BLAST) && sHasPlace[PROP_TORSO];

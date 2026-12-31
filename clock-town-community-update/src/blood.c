@@ -104,7 +104,7 @@ void Blood_ProcessHits(PlayState* play, CollisionCheckContext* colChkCtx) {
 
         // AC_HARD colliders are shields and armor.
         if ((col == NULL) || (col->actor == NULL) || (col->actor->update == NULL) || (col->acFlags & AC_HARD) ||
-            !CanBleed(col->actor)) {
+            Link_IsFriend(col->actor) || !CanBleed(col->actor)) {
             continue;
         }
 

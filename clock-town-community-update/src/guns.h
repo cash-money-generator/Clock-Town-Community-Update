@@ -28,8 +28,11 @@ typedef struct {
 } GunHit;
 
 // How far something thicker than a bullet gets
+s32 Pvp_Shoot(PlayState* play, GunHit* hit);
 f32 Guns_Trace(PlayState* play, Player* player, Vec3f* from, Vec3f* dir, f32 length, f32 width, GunHit* hit, s32* isWall,
                CollisionPoly** poly);
+Actor* Guns_GetTracedActor(PlayState* play);
+void Guns_BurnSolid(PlayState* play, Player* player, GunHit* hit);
 void Guns_Burn(PlayState* play, Player* player, GunHit* hit, s32 isLoud); // Whatever a flame touched
 void BurnNpc(PlayState* play, Player* player, Actor* actor, Collider* collider);
 s32 Sprout_Burn(Actor* actor); // Returns false if it isn't one

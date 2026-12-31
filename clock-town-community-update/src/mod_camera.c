@@ -8,6 +8,26 @@ void ModCamera_Reset(void) {
     sCamId = CAM_ID_NONE;
 }
 
+// A new area can start with a view of its own, which lasts until the player walks. Telling the game to skip it doesn't do
+// anything while this camera is in the way, and once it's gone the view may never end. So end it here.
+void ModCamera_SkipEntrance(PlayState* play) {
+    Camera* camera = Play_GetCamera(play, CAM_ID_MAIN);
+    s16 next;
+
+    if ((camera->setting != CAM_SET_START0) && (camera->setting != CAM_SET_START1) && (camera->setting != CAM_SET_START2)) {
+        return;
+    }
+    next = camera->prevSetting;
+    if ((next <= CAM_SET_NONE) || (next == CAM_SET_START0) || (next == CAM_SET_START1) || (next == CAM_SET_START2)) {
+        next = CAM_SET_NORMAL0;
+    }
+    Camera_SetStateFlag(camera, CAM_STATE_0 | CAM_STATE_2);
+    Camera_UnsetStateFlag(camera, CAM_STATE_10);
+    Camera_ChangeSettingFlags(camera, next, 1);
+    // The area can still choose another one for this place.
+    Camera_SetStateFlag(camera, CAM_STATE_2);
+}
+
 void ModCamera_Start(PlayState* play) {
     if (sCamId != CAM_ID_NONE) {
         return;
@@ -52,6 +72,7 @@ void ModCamera_End(PlayState* play) {
         return;
     }
     if (play->activeCamId == sCamId) {
+        ModCamera_SkipEntrance(play);
         Play_CopyCamera(play, CAM_ID_MAIN, sCamId);
         Play_ChangeCameraStatus(play, CAM_ID_MAIN, CAM_STATUS_ACTIVE);
     } else {

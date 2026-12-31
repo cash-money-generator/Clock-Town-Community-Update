@@ -1,6 +1,6 @@
 [manifest]
 id = "mm_recomp_attack_all_npcs"
-version = "2.21.0"
+version = "2.22.0"
 display_name = "Clock Town Community Update"
 description = """
 Lets you attack and defeat every NPC, including everyone in Clock Town and story characters. \
@@ -13,7 +13,7 @@ The Blast Mask is now an explosive vest: put it on and press B to blow yourself 
 Kafei's Mask is now a Tung Tung Tung Sahur mask that swaps your sword for a wooden bat, which breaks bones but doesn't cut. Goron attacks blow Bombers to pieces. \
 As a Goron, use an empty bottle next to someone to tear them in half, or to rip the head off a Bomber. The bottle fills with blood, which heals five hearts. \
 The Bunny Hood is now a pair of sneakers. They still make you fast, but don't talk to a guard with them on. \
-Debug menu: hold L and press Start to change the time of day and the day, stop the clock or set the wanted level. \
+Debug menu: hold L and press Start to change the time of day and the day, stop the clock, turn the police on or off, set the wanted level or go back to the entrance. If you are stuck, hold both for a second. \
 A jumping sword strike that kills cuts people in half from top to bottom. \
 As a Deku, sneak up behind someone and hold B to dive into them, burst out and glide away on your flowers. \
 When you buy Magic Beans, push the stick left or right to choose how many. \
@@ -24,7 +24,7 @@ Shoot the gunners out of the helicopter with arrows, pull them out with the Hook
 Flying: R up, Z down, stick to tilt and turn, A or C-Down with the stick to strafe, C-Left to get out or jump. Everyone can be Z-targeted. \
 Guns: tap L for an AK-47, a grenade launcher, a shotgun, a .50 caliber revolver and a flamethrower, and again to put them away. Hold L for a wheel with all weapons. \
 Z: aim over the shoulder with the right stick, gyro or mouse. R: fire. B: reload. C-Left: AK. C-Down: grenade launcher. C-Right: shotgun. D-Pad Down: ocarina. Headshots kill at once. \
-The revolver is slow but knocks people over, and the flamethrower sets everything it touches on fire. \
+The revolver is slow but knocks people over, and the flamethrower sets everything it touches on fire. It also burns webs and melts ice. \
 Explosions blow holes in walls, buildings and the ground, and trees fall over. Fire arrows burn trees. Water splashes. Rain falls into pools of blood, and bodies turn the water around them red. Like all damage, that stays until the Song of Time. \
 New games can skip the part played as Deku Link. All weapons also work inside shops and houses.
 
@@ -240,7 +240,7 @@ default = "Automatic"
 [[manifest.config_options]]
 id = "debug_menu"
 name = "Debug Menu"
-description = "Hold L and press Start to change the time of day and the day, stop the clock or set the wanted level."
+description = "Hold L and press Start to change the time of day and the day, stop the clock, turn the police on or off, set the wanted level, go back to the entrance or, when playing together, turn PVP on or off. If you are stuck, hold both for a second."
 type = "Enum"
 options = [ "On", "Off" ]
 default = "On"

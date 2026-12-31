@@ -2,7 +2,7 @@
 # Makes the gun sounds, in the game's own compressed format (see make_engine_sound.pl, which has the same predictors).
 # Usage: make_gun_sounds.pl <output .c> [<folder for .wav files>]
 use strict; use warnings;
-my ($out, $raw) = @ARGV; srand(47);
+use FindBin '$Bin'; my ($out, $raw) = @ARGV; srand(47);
 my $rate = 22050; my $pi2 = 6.2831853;
 sub tanh { my $e = exp(2 * ($_[0] > 9 ? 9 : $_[0] < -9 ? -9 : $_[0])); ($e - 1) / ($e + 1) }
 sub silence { [(0) x int($_[0] * $rate)] }
@@ -116,7 +116,9 @@ my $munch = silence(.62); for my $at (0, .13, .29, .42) { noise($munch, $at, .7 
 my $tear = silence(.6); { my $n = @$tear; my $w = band(2300, .7, $n); my $at = 0; while ($at < .3) { my $o = int($at * $rate); my $l = .008 + rand .012; $tear->[$_] += $w->[$_] * 2.4 * exp(-($_ - $o) / $rate / $l) for $o .. ($o + int(.05 * $rate)); $at += .006 + rand(.03) * (1 - $at * 2.5) } } squish($tear, .12, 1.6, .22, 700); squish($tear, .26, 1.8, .3, 420); thump($tear, .28, 1.8, .05, 130, 50, .03); finish($tear, 3, .05);
 # A claw on stone: hard and dry, with a bit of wood below it
 my $tap = silence(.07); clack($tap, 0, 1.4, 210, 1750, 2900, 4300); noise($tap, .0012, 1.1, .0035, 8000, 5200, 2400); clack($tap, .011, .35, 330, 2300, 3700); finish($tap, 2.6, .02);
-my @all = (['Ak', $ak, 32000], ['Launcher', $launcher, 22050], ['Shotgun', $shotgun, 32000], ['Revolver', $revolver, 32000], ['Pump', $pump], ['MagOut', $away], ['MagIn', $in], ['Shell', $shell], ['Load', $load], ['Bolt', $bolt], ['Dry', $dry], ['Bounce', $bounce], ['BigBoom', $big, 11025], ['Flame', $flame, 16000], ['Whoomp', $whoomp, 16000], ['Shriek', $shriek, 16000], ['Snarl', $snarl, 16000], ['Chitter', $chitter, 16000], ['Chomp', $chomp, 16000], ['Munch', $munch, 16000], ['Tear', $tear, 16000], ['Tap', $tap, 16000]);
+my @all = (['Ak', $ak, 32000], ['Launcher', $launcher, 22050], ['Shotgun', $shotgun, 32000], ['Revolver', $revolver, 32000], ['Pump', $pump], ['MagOut', $away], ['MagIn', $in], ['Shell', $shell], ['Load', $load], ['Bolt', $bolt], ['Dry', $dry], ['Bounce', $bounce], ['BigBoom', $big, 11025], ['Flame', $flame, 16000], ['Whoomp', $whoomp, 16000], ['Shriek', $shriek, 16000], ['Snarl', $snarl, 16000], ['Chitter', $chitter, 16000], ['Chomp', $chomp, 16000], ['Munch', $munch, 16000], ['Tear', $tear, 16000], ['Tap', $tap, 16000], ['Cannon', [@$launcher], 22050]);
+# The launcher itself uses a recording: 16 bits, one channel, 22050 Hz. What is made above is for the cannons of the army.
+if (open my $h, '<:raw', "$Bin/../../sounds/grenade_launcher.wav") { local $/; my $d = <$h>; my $at = index($d, 'data'); my $x = [map { $_ * .84 } unpack 's<*', substr($d, $at + 8, unpack('V', substr($d, $at + 4, 4)))]; push @$x, 0 while @$x % 16; $all[1][1] = $x } else { die "sounds/grenade_launcher.wav is missing\n" }
 
 # The game's mixer makes everything a bit duller, because it guesses what is between two samples from only four of them. So the
 # high notes are made louder here by as much as it takes away. At 32000 Hz it's always the same four numbers; at other rates

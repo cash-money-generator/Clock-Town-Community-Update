@@ -719,7 +719,8 @@ void Share_Update(PlayState* play, Player* player) {
     for (gPeer = 0; gPeer < MAX_PLAYERS; gPeer++) {
         AttackNpcs_LinkPeer(gPeer, Friend_Get(gPeer),
                             (IS_THERE(gPeer) ? 1 : 0) | (Friend_IsHere(gPeer) ? 2 : 0) |
-                                ((gRole == ROLE_JOIN) ? 4 : 0) | ((gPeer == (s32)gInfo[INFO_ME]) ? 8 : 0) | 16,
+                                ((gRole == ROLE_JOIN) ? 4 : 0) | ((gPeer == (s32)gInfo[INFO_ME]) ? 8 : 0) | 16 |
+                                (recomp_get_config_u32("pvp") ? 32 : 0),
                             gPeerInfo[gPeer][INFO_SESSION]);
     }
     AttackNpcs_LinkUpdate(play);

@@ -2,13 +2,13 @@
 
 Mods for [Zelda 64: Recompiled](https://github.com/Zelda64Recomp/Zelda64Recomp) (Majora's Mask), version 1.2.2 or newer:
 
-- **Clock Town Community Update** 2.21.0 changes what you can do with the townspeople.
-- **Multiplayer** 0.11.0 lets you play with a friend over the network, or with up to three. It works with or without the first one.
+- **Clock Town Community Update** 2.22.0 changes what you can do with the townspeople.
+- **Multiplayer** 0.12.0 lets you play with a friend over the network, or with up to three. It works with or without the first one.
 - **Keys and Mouse** 2.2.1 is optional. It moves the camera with the mouse and gives everything a key of your own.
 
 ## Install
 
-1. Download a zip from [Releases](https://github.com/cash-money-generator/Clock-Town-Community-Update/releases/latest): `Clock-Town-Community-Update.zip` to play by yourself, or `Multiplayer.zip`, which has everything, to play together.
+1. Download `Clock-Town-Community-Update.zip` from [Releases](https://github.com/cash-money-generator/Clock-Town-Community-Update/releases/latest). It has everything, also Multiplayer.
 2. Close the game. If you have an older version of these mods, delete its files from the `mods` folder first, because the file names have changed. Your settings stay.
 3. Unpack the zip and copy the `.nrm` files into the game's `mods` folder (in the game: Mods, then Open Mods Folder), together with the `.dll` files on Windows, the `.so` files on Linux and the Steam Deck, or the `.dylib` files on a Mac.
 4. Start the game and turn the mods on in the Mods menu. The controls are in their descriptions there.

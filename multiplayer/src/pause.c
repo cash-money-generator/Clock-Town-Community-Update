@@ -48,6 +48,8 @@ static s32 sIsSwapped;
 static TwoHeadGfxArena sOldOpa;
 static s32 sIsDrawing;
 
+static s32 sBars; // The black ones above and below
+
 static ActorFunc sPlayerUpdate;
 
 s32 Pause_IsLive(void) {
@@ -350,6 +352,9 @@ RECOMP_HOOK("KaleidoScopeCall_Update") void Pause_BeforeInventory(PlayState* pla
     sOldSpace = play->objectCtx.spaceStart;
     sOldCount = play->objectCtx.numEntries;
     play->objectCtx.spaceStart = sPictures;
+    // It waits for the bars to go away before it opens, but whoever aims or looks at someone keeps them there.
+    sBars = ShrinkWindow_Letterbox_GetSize();
+    ShrinkWindow_Letterbox_SetSize(0);
     play->objectCtx.numEntries = 0; // Nothing was overwritten, so nothing has to be loaded again.
     sIsSwapped = true;
 }
@@ -367,6 +372,7 @@ RECOMP_HOOK_RETURN("KaleidoScopeCall_Update") void Pause_AfterInventory(void) {
         return;
     }
     sIsSwapped = false;
+    ShrinkWindow_Letterbox_SetSize(sBars);
     play->objectCtx.spaceStart = sOldSpace;
     play->objectCtx.numEntries = sOldCount;
     SwapCode(false);

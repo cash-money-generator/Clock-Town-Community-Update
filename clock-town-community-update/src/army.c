@@ -533,7 +533,7 @@ static void FireRocket(PlayState* play, Vec3f* muzzle, Vec3f* dir, f32 speed, s3
     }
     Smoke(play, muzzle, 6.0f, 90, false);
     Smoke(play, muzzle, 6.0f, 90, false);
-    GunSound_Play(&gSfxDefaultPos, GUN_SOUND_LAUNCHER, 0.85f + (Rand_ZeroOne() * 0.1f), near);
+    GunSound_Play(&gSfxDefaultPos, GUN_SOUND_CANNON, 0.85f + (Rand_ZeroOne() * 0.1f), near);
 }
 
 // The player's rockets explode on whoever they fly past, and not only on walls.
@@ -547,6 +547,17 @@ static s32 HitsSomeone(PlayState* play, Vec3f* from, Vec3f* to) {
         center.y += 38.0f;
         if ((sUnits[i].state == UNIT_ACTIVE) && (GetDistToLine(&center, from, to) < (sUnits[i].isHeli ? 52.0f : 62.0f))) {
             return true;
+        }
+    }
+    for (i = 0; i < LINK_PEERS; i++) {
+        Player* friend = Link_IsPvp() ? Link_GetFriend(i) : NULL;
+
+        if (friend != NULL) {
+            center = friend->actor.world.pos;
+            center.y += 26.0f;
+            if (!Vehicle_IsTogether(i) && (GetDistToLine(&center, from, to) < 32.0f)) {
+                return true;
+            }
         }
     }
     for (i = 0; i < ARRAY_COUNT(sCategories); i++) {
@@ -2926,7 +2937,7 @@ void Army_See(PlayState* play, LinkShow kind, s32 index, u32* words, s32 size) {
             f32 near = CLAMP(1.1f - (Math_Vec3f_DistXYZ(&play->view.eye, &shell->pos) / 1500.0f), 0.0f, 0.9f);
 
             if (shell->isRocket && (near > 0.05f)) {
-                GunSound_Play(&gSfxDefaultPos, GUN_SOUND_LAUNCHER, 0.85f + (Rand_ZeroOne() * 0.1f), near);
+                GunSound_Play(&gSfxDefaultPos, GUN_SOUND_CANNON, 0.85f + (Rand_ZeroOne() * 0.1f), near);
             }
             Smoke(play, &shell->pos, 8.0f, 100, false);
         } else {

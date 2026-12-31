@@ -1,20 +1,30 @@
 #include "base.h"
+#include "link.h"
 #include "recompconfig.h"
+#include "recomputils.h"
 #include "rt64_extended_gbi.h"
 
-// Blood on Link himself, in any form.
+// Blood on Link himself, in any form, and on the other players.
 //
 // A stain is made of the triangles of his own model around the spot that was hit, drawn once more on top with a picture of
 // blood. The corners keep the joints they belong to, so a stain bends and stretches along with the skin.
+//
+// Others only hear where the middle of a stain is and how it's turned, and make the same one out of the model they see.
 
-#define MAX_STAINS 28
+#define MAX_SPLASHES 28
+#define MAX_FACES 2 // Around the mouth, and all over his face
+#define FACE_PARTS 6 // A face has too many corners for a single one.
+#define MAX_STAINS (MAX_SPLASHES + (MAX_FACES * FACE_PARTS))
+#define MAX_SPOTS (MAX_SPLASHES + MAX_FACES) // Fits in the bits of a word
 #define MAX_CORNERS 32 // The most that the renderer can hold at once
 #define MAX_TRIANGLES 40
 #define MAX_REQUESTS 12
 #define TEXTURE_SIZE 32
-#define MOUTH_TEXTURE 3 // From here on there is one for around the mouth of each form.
-#define TEXTURE_COUNT (MOUTH_TEXTURE + PLAYER_FORM_MAX)
-#define LIPS_HEIGHT 10.5f // Where the lips are on that texture
+#define TEXTURE_COUNT 3
+#define FACE_SIZE 64
+#define FACE_TEXTURE TEXTURE_COUNT // From here on they are those of the face.
+#define SPOT_WORDS 5
+#define SPOTS_AT_ONCE (LINK_EVENT / SPOT_WORDS)
 #define LIMB_COUNT PLAYER_LIMB_MAX
 #define STAIN_ID 0x00B10D00U
 
@@ -30,10 +40,28 @@ typedef struct {
     u32 lastFrame;
 } Stain;
 
+// Where a stain is, which is enough to make it again
+typedef struct {
+    s16 center[3]; // Seen from the joint of the limb
+    s16 radius;    // In hundredths
+    s8 normal[3];
+    s8 down[3];
+    u8 limb;
+    u8 texture;
+    u8 isUsed;
+} Spot;
+
+typedef struct {
+    Stain stains[MAX_STAINS];
+    Spot spots[MAX_SPOTS];
+    u32 missing; // Spots without a stain so far. Only for the others.
+    s16 form;
+} Blood;
+
 typedef struct {
     Vec3f from;
     f32 size;
-    u8 isMouth;
+    s8 face; // Which one, or -1
 } Request;
 
 typedef struct {
@@ -44,15 +72,19 @@ typedef struct {
 
 typedef enum { PASS_CHOOSE, PASS_COLLECT } Pass;
 
-static Stain sStains[MAX_STAINS];
+static Blood sOwn;
+static Blood* sTheirs[LINK_PEERS];
+static Blood* sBlood = &sOwn; // Of whoever is being drawn
+static u32 sUntold[LINK_PEERS]; // The spots that each of them doesn't know about yet
 static s32 sNext; // Where the next stain goes, which is over the oldest one when there is no space left
 static Request sRequests[MAX_REQUESTS];
 static s32 sRequestCount;
-static s16 sForm = -1;
 static s32 sFile = -1;
 static s32 sDay;
 static u8 sTextures[TEXTURE_COUNT][TEXTURE_SIZE * TEXTURE_SIZE] __attribute__((aligned(8)));
 static s32 sHasTextures;
+static u8* sFaces[PLAYER_FORM_MAX][MAX_FACES]; // Made when they are needed
+static u32 sSeed; // Every game makes the same pictures.
 
 // As they were drawn this frame
 static Gfx* sShapes[LIMB_COUNT + 1];
@@ -75,6 +107,8 @@ static Vec3f sDown;
 static s32 sChosenLimb;
 static f32 sRadius;
 static Stain* sStain;
+static s32 sPartsLeft;
+static s32 sPictureSize;
 
 // The mouth, seen from the joint of the head: x is forward and y is down
 static const Vec3f sMouths[PLAYER_FORM_MAX] = {
@@ -85,10 +119,9 @@ static const Vec3f sMouths[PLAYER_FORM_MAX] = {
     { 688.0f, -54.0f, 0.0f }, // Human
 };
 static const f32 sFormScale[PLAYER_FORM_MAX] = { 1.15f, 1.7f, 1.1f, 0.75f, 0.85f };
-static const f32 sMouthSize[PLAYER_FORM_MAX] = { 3.0f, 9.0f, 3.2f, 5.6f, 2.8f };
-// Half the width and height of the lips, which stay clean
-static const f32 sLips[PLAYER_FORM_MAX][2] = {
-    { 1.05f, 0.45f }, { 6.5f, 1.5f }, { 1.35f, 0.5f }, { 3.0f, 3.0f }, { 0.95f, 0.45f },
+// Half the width of the picture of the face, and how far its middle is above the mouth
+static const f32 sFaceSize[PLAYER_FORM_MAX][2] = {
+    { 4.6f, 1.5f }, { 11.5f, 2.6f }, { 5.0f, 1.6f }, { 8.6f, 2.4f }, { 4.7f, 1.5f },
 };
 
 // No splash may cover these, or his face can't be read anymore.
@@ -149,57 +182,157 @@ static void Transform(const MtxF* mtx, f32 x, f32 y, f32 z, Vec3f* pos) {
     pos->z = (mtx->zx * x) + (mtx->zy * y) + (mtx->zz * z) + mtx->zw;
 }
 
-static void AddBlob(u8* texture, f32 x, f32 y, f32 radius) {
+static f32 Random(void) {
+    sSeed = (sSeed * 1664525) + 1013904223;
+    return (sSeed >> 8) / 16777216.0f;
+}
+
+static void AddBlob(u8* texture, s32 size, f32 x, f32 y, f32 radius, f32 strength) {
+    s32 top = MAX((s32)(y - radius) - 2, 1);
+    s32 bottom = MIN((s32)(y + radius) + 2, size - 2);
+    s32 left = MAX((s32)(x - radius) - 2, 1);
+    s32 right = MIN((s32)(x + radius) + 2, size - 2);
     s32 i;
     s32 k;
 
-    for (i = 1; i < TEXTURE_SIZE - 1; i++) {
-        for (k = 1; k < TEXTURE_SIZE - 1; k++) {
+    for (i = top; i <= bottom; i++) {
+        for (k = left; k <= right; k++) {
             f32 dist = sqrtf(SQ(k + 0.5f - x) + SQ(i + 0.5f - y));
             s32 value = (s32)(((radius - dist) * 0.8f + 0.5f) * 255.0f);
-            u8* pixel = &texture[(i * TEXTURE_SIZE) + k];
+            u8* pixel = &texture[(i * size) + k];
 
-            value = CLAMP(value, 0, 255);
+            value = CLAMP(value, 0, 255) * strength;
             *pixel = MAX(*pixel, value);
         }
     }
 }
 
-// Smeared around the lips and running down the chin
-static void MakeMouthTexture(u8* texture, s32 form) {
-    f32 scale = (TEXTURE_SIZE / 2) / sMouthSize[form];
-    f32 width = sLips[form][0] * scale;
-    f32 height = sLips[form][1] * scale;
+#define HILLS 18
+
+// Smooth hills between 0 and 1
+static f32 Hills(const f32* heights, f32 x, f32 y) {
+    s32 left = (s32)x;
+    s32 top = (s32)y;
+    f32 u = x - left;
+    f32 v = y - top;
+    const f32* at = &heights[(top * HILLS) + left];
+
+    u = u * u * (3.0f - (2.0f * u));
+    v = v * v * (3.0f - (2.0f * v));
+    return (((at[0] * (1.0f - u)) + (at[1] * u)) * (1.0f - v)) + (((at[HILLS] * (1.0f - u)) + (at[HILLS + 1] * u)) * v);
+}
+
+// The first one is what a mouthful leaves: everything from under the eyes down to the chin, from cheek to cheek and over the
+// lips. The second one is what sprays up from it: the nose, the cheeks, the forehead and around the eyes.
+static void MakeFace(u8* texture, s32 form, s32 face) {
+    f32 scale = (FACE_SIZE / 2) / sFaceSize[form][0];
+    f32 mouthY = (FACE_SIZE / 2) + (sFaceSize[form][1] * scale);
+    f32 eyeX = fabsf(sFeatures[form][0].pos.z) * 0.01f * scale;
+    f32 eyeY = mouthY + ((sFeatures[form][0].pos.y - sMouths[form].y) * 0.01f * scale);
+    f32 eyeRadius = sFeatures[form][0].radius * scale;
+    static f32 heights[HILLS * HILLS];
     s32 i;
     s32 k;
 
-    for (k = 0; k < 24; k++) {
-        s16 angle = k * (0x10000 / 24);
-        f32 down = Math_CosS(angle); // More of it below than above
-        f32 radius = 1.5f + (down * 0.7f) + (Rand_ZeroOne() * 0.9f);
-
-        AddBlob(texture, 16.0f + (Math_SinS(angle) * (width + 1.0f)), LIPS_HEIGHT + (down * (height + 1.0f)), radius);
+    sSeed = 77 + (form * 10) + face;
+    bzero(texture, FACE_SIZE * FACE_SIZE);
+    for (i = 0; i < ARRAY_COUNT(heights); i++) {
+        heights[i] = Random();
     }
-    for (k = 0; k < 5; k++) {
-        f32 x = 16.0f + ((k - 2) * MIN(width, 9.0f) * 0.45f) + Rand_CenteredFloat(1.2f);
-        f32 y = LIPS_HEIGHT + (height * 0.8f);
-        f32 end = y + 4.0f + (Rand_ZeroOne() * 8.0f);
+    if (face == 0) {
+        f32 middle = mouthY + 2.0f;
+        f32 up = (mouthY - eyeY) * 1.35f;
 
-        end = MIN(end, 29.0f);
-        for (; y < end; y += 1.0f) {
-            AddBlob(texture, x, y, 1.25f);
+        for (i = 1; i < FACE_SIZE - 1; i++) {
+            for (k = 1; k < FACE_SIZE - 1; k++) {
+                f32 x = (k + 0.5f - (FACE_SIZE / 2)) / 25.0f;
+                f32 y = (i + 0.5f - middle) / ((i < middle) ? up : 24.0f);
+                f32 edge = 0.2f + (Hills(heights, k / 10.0f, i / 14.0f) * 0.85f) + (Hills(heights, k / 3.9f, i / 5.0f) * 0.4f);
+                f32 inside = (edge - sqrtf(SQ(x) + SQ(y))) * 3.5f;
+
+                texture[(i * FACE_SIZE) + k] = CLAMP(inside, 0.0f, 1.0f) * 255.0f;
+            }
         }
-        AddBlob(texture, x, end, 1.5f);
-    }
-    for (i = 0; i < TEXTURE_SIZE; i++) {
-        for (k = 0; k < TEXTURE_SIZE; k++) {
-            f32 x = (k + 0.5f - 16.0f) / width;
-            f32 y = (i + 0.5f - LIPS_HEIGHT) / height;
-            f32 left = (sqrtf(SQ(x) + SQ(y)) - 0.95f) * 4.0f;
+        // Fingers of it reach up over the cheeks and the nose, and run down past the chin.
+        for (k = 0; k < 15; k++) {
+            f32 x = 9.0f + (k * 3.3f) + (Random() * 2.0f);
+            s32 isUp = (k & 1) != 0;
+            f32 y = isUp ? (middle - (up * 0.5f)) : (middle + 12.0f);
+            f32 end = isUp ? (y - (up * (0.1f + (Random() * 0.9f)))) : (y + 5.0f + (Random() * 12.0f));
+            f32 width = 1.0f + Random();
 
-            texture[(i * TEXTURE_SIZE) + k] *= CLAMP(left, 0.0f, 1.0f);
+            for (; isUp ? (y > end) : (y < end); y += isUp ? -1.0f : 1.0f) {
+                AddBlob(texture, FACE_SIZE, x, y, width, 1.0f);
+            }
+            AddBlob(texture, FACE_SIZE, x, end, width + 0.5f, 1.0f);
+        }
+    } else {
+        for (k = 0; k < 34; k++) {
+            f32 x = (FACE_SIZE / 2) + ((Random() - 0.5f) * 48.0f);
+            f32 y = 6.0f + (Random() * (mouthY - 6.0f));
+            f32 low = y / mouthY; // More and bigger near the mouth
+
+            AddBlob(texture, FACE_SIZE, x, y, 1.3f + (Random() * Random() * 5.0f) + (low * low * 2.5f * Random()), 1.0f);
+        }
+        for (k = 0; k < 40; k++) {
+            AddBlob(texture, FACE_SIZE, 3.0f + (Random() * 58.0f), 3.0f + (Random() * 50.0f), 0.6f + (Random() * 0.8f), 1.0f);
+        }
+        // Runs down from the hair
+        for (k = 0; k < 7; k++) {
+            f32 x = 10.0f + (k * 7.0f) + (Random() * 4.0f);
+            f32 y = 5.0f + (Random() * 8.0f);
+            f32 end = y + 8.0f + (Random() * 22.0f);
+            f32 width = 0.9f + (Random() * 0.9f);
+
+            AddBlob(texture, FACE_SIZE, x, y, width + 1.8f, 1.0f);
+            for (; y < end; y += 1.0f) {
+                AddBlob(texture, FACE_SIZE, x, y, width, 1.0f);
+            }
+            AddBlob(texture, FACE_SIZE, x, end, width + 0.6f, 1.0f);
+        }
+        // Wiped across the forehead, the nose and the cheeks
+        for (k = 0; k < 11; k++) {
+            f32 x = 6.0f + (Random() * 38.0f);
+            f32 y = 10.0f + (Random() * (mouthY - 10.0f));
+            f32 slope = (Random() - 0.5f) * 0.7f;
+            f32 width = 1.2f + (Random() * 1.3f);
+
+            for (i = 0; i < 16; i++) {
+                AddBlob(texture, FACE_SIZE, x + i, y + (slope * i), width * (1.0f - (i * 0.04f)), 1.0f);
+            }
         }
     }
+    // Thinner in some places, and never over the eyes themselves
+    for (i = 0; i < FACE_SIZE; i++) {
+        for (k = 0; k < FACE_SIZE; k++) {
+            // The most of it is around the mouth.
+            f32 far = sqrtf(SQ(k + 0.5f - (FACE_SIZE / 2)) + SQ(i + 0.5f - mouthY)) / 34.0f;
+            f32 thick = 0.88f - (Hills(heights, (FACE_SIZE - 1 - k) / 3.9f, i / 3.9f) * (0.2f + (MIN(far, 1.0f) * 0.75f)));
+            f32 x = (fabsf(k + 0.5f - (FACE_SIZE / 2)) - eyeX) / (eyeRadius * 0.85f);
+            f32 y = (i + 0.5f - eyeY) / (eyeRadius * 0.48f);
+            f32 left = (sqrtf(SQ(x) + SQ(y)) - 0.8f) * 3.0f;
+
+            if (form == PLAYER_FORM_DEKU) {
+                // That mouth is a hole.
+                left = MIN(left, (far * 34.0f / scale) - 2.1f);
+            }
+
+            texture[(i * FACE_SIZE) + k] *= MIN(thick, 1.0f) * CLAMP(left, 0.0f, 1.0f);
+        }
+    }
+}
+
+static u8* GetFace(s32 form, s32 face) {
+    if (sFaces[form][face] == NULL) {
+        u8* texture = recomp_alloc((FACE_SIZE * FACE_SIZE) + 16);
+
+        if (texture == NULL) {
+            return NULL;
+        }
+        sFaces[form][face] = (u8*)ALIGN16((uintptr_t)texture);
+        MakeFace(sFaces[form][face], form, face);
+    }
+    return sFaces[form][face];
 }
 
 static void MakeTextures(void) {
@@ -207,45 +340,59 @@ static void MakeTextures(void) {
     s32 k;
 
     bzero(sTextures, sizeof(sTextures));
-    for (i = 0; i < MOUTH_TEXTURE; i++) {
+    sSeed = 4711;
+    for (i = 0; i < TEXTURE_COUNT; i++) {
         // A splash with drops around it, some of which left a trail
         for (k = 0; k < 7; k++) {
-            s16 angle = (s16)(Rand_ZeroOne() * 65535.0f);
-            f32 dist = Rand_ZeroOne() * 4.5f;
+            s16 angle = (s16)(Random() * 65535.0f);
+            f32 dist = Random() * 4.5f;
 
-            AddBlob(sTextures[i], 16.0f + (Math_SinS(angle) * dist), 16.0f + (Math_CosS(angle) * dist),
-                    2.5f + (Rand_ZeroOne() * 3.0f));
+            AddBlob(sTextures[i], TEXTURE_SIZE, 16.0f + (Math_SinS(angle) * dist), 16.0f + (Math_CosS(angle) * dist),
+                    2.5f + (Random() * 3.0f), 1.0f);
         }
         for (k = 0; k < 13; k++) {
-            s16 angle = (s16)((k * 0x13B1) + (s32)(Rand_ZeroOne() * 5000.0f));
-            f32 dist = 8.0f + (Rand_ZeroOne() * 5.0f);
-            f32 size = 0.7f + (Rand_ZeroOne() * 1.1f);
+            s16 angle = (s16)((k * 0x13B1) + (s32)(Random() * 5000.0f));
+            f32 dist = 8.0f + (Random() * 5.0f);
+            f32 size = 0.7f + (Random() * 1.1f);
 
-            AddBlob(sTextures[i], 16.0f + (Math_SinS(angle) * dist), 16.0f + (Math_CosS(angle) * dist), size);
+            AddBlob(sTextures[i], TEXTURE_SIZE, 16.0f + (Math_SinS(angle) * dist), 16.0f + (Math_CosS(angle) * dist), size,
+                    1.0f);
             if ((k % 3) == 0) {
                 for (; dist > 6.0f; dist -= 1.0f) {
-                    AddBlob(sTextures[i], 16.0f + (Math_SinS(angle) * dist), 16.0f + (Math_CosS(angle) * dist), size * 0.75f);
+                    AddBlob(sTextures[i], TEXTURE_SIZE, 16.0f + (Math_SinS(angle) * dist), 16.0f + (Math_CosS(angle) * dist), 
+                            size * 0.75f, 1.0f);
                 }
             }
         }
     }
-    for (i = 0; i < PLAYER_FORM_MAX; i++) {
-        MakeMouthTexture(sTextures[MOUTH_TEXTURE + i], i);
-    }
     sHasTextures = true;
+}
+
+static void Tell(s32 spot) {
+    s32 i;
+
+    for (i = 0; i < LINK_PEERS; i++) {
+        sUntold[i] |= 1u << spot;
+    }
 }
 
 static void Clean(void) {
     s32 i;
 
     for (i = 0; i < MAX_STAINS; i++) {
-        sStains[i].triangleCount = 0;
+        sOwn.stains[i].triangleCount = 0;
+    }
+    for (i = 0; i < MAX_SPOTS; i++) {
+        if (sOwn.spots[i].isUsed) {
+            sOwn.spots[i].isUsed = false;
+            Tell(i);
+        }
     }
     sNext = 0;
     sRequestCount = 0;
 }
 
-static void AddRequest(Vec3f* from, f32 size, s32 isMouth) {
+static void AddRequest(Vec3f* from, f32 size, s32 face) {
     if (!Blood_IsEnabled() || (sRequestCount >= MAX_REQUESTS)) {
         return;
     }
@@ -253,20 +400,25 @@ static void AddRequest(Vec3f* from, f32 size, s32 isMouth) {
         sRequests[sRequestCount].from = *from;
     }
     sRequests[sRequestCount].size = size;
-    sRequests[sRequestCount].isMouth = isMouth;
+    sRequests[sRequestCount].face = face;
     sRequestCount++;
 }
 
 // Blood that comes from somewhere hits whatever side of him faces it.
 void Bloody_Splash(Vec3f* from, s32 count, f32 size) {
     for (; count > 0; count--) {
-        AddRequest(from, size * (0.75f + (Rand_ZeroOne() * 0.6f)), false);
+        AddRequest(from, size * (0.75f + (Rand_ZeroOne() * 0.6f)), -1);
     }
 }
 
+// 1 only gets it around his mouth, and 2 all over his face.
 void Bloody_Mouth(s32 count) {
-    for (; count > 0; count--) {
-        AddRequest(NULL, 0.85f + (Rand_ZeroOne() * 0.3f), true);
+    s32 i;
+
+    for (i = 0; i < MIN(count, MAX_FACES); i++) {
+        if (!sOwn.spots[MAX_SPLASHES + i].isUsed) {
+            AddRequest(NULL, 1.0f, i);
+        }
     }
 }
 
@@ -282,11 +434,11 @@ void Bloody_PreUpdate(PlayState* play) {
         return;
     }
     // Every form has clean clothes, and so has someone who starts over.
-    if ((player->transformation != sForm) || (gSaveContext.fileNum != sFile) || (gSaveContext.save.day < sDay) ||
+    if ((player->transformation != sOwn.form) || (gSaveContext.fileNum != sFile) || (gSaveContext.save.day < sDay) ||
         !Blood_IsEnabled()) {
         Clean();
     }
-    sForm = player->transformation;
+    sOwn.form = player->transformation;
     sFile = gSaveContext.fileNum;
     sDay = gSaveContext.save.day;
 }
@@ -358,8 +510,8 @@ static s32 AddCorner(Corner* corner) {
         dest->v.ob[k] = READ_SHORT(&src[k]);
     }
     dest->v.flag = 0;
-    x = (0.5f + (0.5f * x)) * TEXTURE_SIZE * 32.0f;
-    y = (0.5f + (0.5f * y)) * TEXTURE_SIZE * 32.0f;
+    x = (0.5f + (0.5f * x)) * sPictureSize * 32.0f;
+    y = (0.5f + (0.5f * y)) * sPictureSize * 32.0f;
     dest->v.tc[0] = (s16)CLAMP(x, -16000.0f, 16000.0f);
     dest->v.tc[1] = (s16)CLAMP(y, -16000.0f, 16000.0f);
     for (k = 0; k < 4; k++) {
@@ -438,7 +590,8 @@ static void VisitTriangle(s32 a, s32 b, s32 c) {
         f32 nearest = 100.0f;
         s32 added[3];
 
-        if ((sStain->triangleCount >= MAX_TRIANGLES) || (Dot3(&normal, &sNormal) < 0.05f)) {
+        // On a face, also below the nose and the chin
+        if (((sStain->triangleCount >= MAX_TRIANGLES) && (sPartsLeft <= 0)) || (Dot3(&normal, &sNormal) < ((sPictureSize == FACE_SIZE) ? -0.5f : 0.05f))) {
             return;
         }
         for (i = 0; i < 3; i++) {
@@ -459,7 +612,16 @@ static void VisitTriangle(s32 a, s32 b, s32 c) {
         for (i = 0; i < 3; i++) {
             added[i] = AddCorner(corners[i]);
             if (added[i] < 0) {
-                return;
+                if (sPartsLeft <= 0) {
+                    return;
+                }
+                // The next part starts with this triangle.
+                sPartsLeft--;
+                sStain[1].limb = sStain->limb;
+                sStain[1].shape = sStain->shape;
+                sStain[1].texture = sStain->texture;
+                sStain++;
+                i = -1;
             }
         }
         for (i = 0; i < 3; i++) {
@@ -587,18 +749,101 @@ static s32 AvoidFace(Player* player) {
     return sRadius > 0.8f;
 }
 
+static f32 GetLength(f32 x, f32 y, f32 z) {
+    return MAX(sqrtf(SQ(x) + SQ(y) + SQ(z)), 0.00001f);
+}
+
+// From the world to what a joint sees, and back
+static void Describe(Spot* spot, s32 texture) {
+    MtxF* mtx = &sJointMtx[sLimbJoint[sChosenLimb]];
+    Vec3f axes[3] = { { mtx->xx, mtx->yx, mtx->zx }, { mtx->xy, mtx->yy, mtx->zy }, { mtx->xz, mtx->yz, mtx->zz } };
+    Vec3f origin = { mtx->xw, mtx->yw, mtx->zw };
+    Vec3f offset;
+    s32 i;
+
+    Minus(&sCenter, &origin, &offset);
+    for (i = 0; i < 3; i++) {
+        f32 length = MakeUnit(&axes[i]);
+
+        spot->center[i] = CLAMP(Dot3(&offset, &axes[i]) / MAX(length, 0.00001f), -32000.0f, 32000.0f);
+        spot->normal[i] = Dot3(&sNormal, &axes[i]) * 127.0f;
+        spot->down[i] = Dot3(&sDown, &axes[i]) * 127.0f;
+    }
+    spot->radius = sRadius * 100.0f;
+    spot->limb = sChosenLimb;
+    spot->texture = texture;
+    spot->isUsed = true;
+}
+
+static void Find(const Spot* spot) {
+    MtxF mtx = sJointMtx[sLimbJoint[spot->limb]];
+
+    sChosenLimb = spot->limb;
+    sRadius = spot->radius * 0.01f;
+    Transform(&mtx, spot->center[0], spot->center[1], spot->center[2], &sCenter);
+    mtx.xw = mtx.yw = mtx.zw = 0.0f;
+    Transform(&mtx, spot->normal[0], spot->normal[1], spot->normal[2], &sNormal);
+    Transform(&mtx, spot->down[0], spot->down[1], spot->down[2], &sDown);
+    MakeUnit(&sNormal);
+    CrossOf(&sDown, &sNormal, &sAcross);
+    MakeUnit(&sAcross);
+    CrossOf(&sNormal, &sAcross, &sDown);
+    MakeUnit(&sDown);
+}
+
+// Out of the triangles around the place that was found. Returns false if there are none.
+static s32 Collect(s32 spot, s32 texture) {
+    s32 isFace = spot >= MAX_SPLASHES;
+    Stain* first = &sBlood->stains[isFace ? (MAX_SPLASHES + ((spot - MAX_SPLASHES) * FACE_PARTS)) : spot];
+    s32 i;
+
+    sPartsLeft = isFace ? (FACE_PARTS - 1) : 0;
+    sPictureSize = isFace ? FACE_SIZE : TEXTURE_SIZE;
+    for (i = 0; i <= sPartsLeft; i++) {
+        first[i].cornerCount = first[i].triangleCount = 0;
+        first[i].lastFrame = 0;
+    }
+    sStain = first;
+    sStain->limb = sChosenLimb;
+    sStain->shape = sShapes[sChosenLimb];
+    sStain->texture = texture;
+    sPass = PASS_COLLECT;
+    for (i = 1; i <= LIMB_COUNT; i++) {
+        // What he holds changes all the time, so that only has its own stains. And a face stays on the head.
+        if ((i == sChosenLimb) || (!isFace && !IsHand(i) && !IsHand(sChosenLimb))) {
+            VisitLimb(i);
+        }
+    }
+    return first->triangleCount > 0;
+}
+
 static void MakeStain(PlayState* play, Player* player, Request* request) {
     Vec3f down = { 0.0f, -1.0f, 0.0f };
+    s32 isFace = request->face >= 0;
+    s32 spot = isFace ? (MAX_SPLASHES + request->face) : sNext;
+    s32 texture = isFace ? (FACE_TEXTURE + request->face) : (s32)(Rand_ZeroOne() * (TEXTURE_COUNT - 0.01f));
     s16 angle;
     s32 i;
 
     sTotalWeight = 0.0f;
     sFrom = request->from;
-    if (request->isMouth) {
+    if (isFace) {
+        f32 up = sFaceSize[player->transformation][1];
+
         if (sShapes[PLAYER_LIMB_HEAD] == NULL) {
             return;
         }
         FindMouth(player);
+        // Down along the face, also when he looks down
+        down.x = sHeadMtx.xy;
+        down.y = sHeadMtx.yy;
+        down.z = sHeadMtx.zy;
+        MakeUnit(&down);
+        sRadius = sFaceSize[player->transformation][0];
+        // The mouth isn't in the middle of the picture.
+        sCenter.x -= down.x * up;
+        sCenter.y -= down.y * up;
+        sCenter.z -= down.z * up;
     } else {
         sPass = PASS_CHOOSE;
         for (i = 1; i <= LIMB_COUNT; i++) {
@@ -609,20 +854,6 @@ static void MakeStain(PlayState* play, Player* player, Request* request) {
         if (sTotalWeight <= 0.0f) {
             return;
         }
-    }
-
-    if (request->isMouth) {
-        // Down along the face, also when he looks down
-        down.x = sHeadMtx.xy;
-        down.y = sHeadMtx.yy;
-        down.z = sHeadMtx.zy;
-        MakeUnit(&down);
-        sRadius = sMouthSize[player->transformation];
-        // The lips aren't in the middle of the texture.
-        sCenter.x += down.x * sRadius * (1.0f - (LIPS_HEIGHT / 16.0f));
-        sCenter.y += down.y * sRadius * (1.0f - (LIPS_HEIGHT / 16.0f));
-        sCenter.z += down.z * sRadius * (1.0f - (LIPS_HEIGHT / 16.0f));
-    } else {
         down.x = Rand_CenteredFloat(1.0f);
         down.z = Rand_CenteredFloat(1.0f);
         sRadius = (3.2f + (Rand_ZeroOne() * 3.3f)) * sFormScale[player->transformation] * request->size;
@@ -637,7 +868,7 @@ static void MakeStain(PlayState* play, Player* player, Request* request) {
     }
     CrossOf(&sNormal, &sAcross, &sDown);
     MakeUnit(&sDown);
-    if (!request->isMouth) {
+    if (!isFace) {
         // Turned at random
         Vec3f across = sAcross;
         f32 sin;
@@ -654,35 +885,18 @@ static void MakeStain(PlayState* play, Player* player, Request* request) {
         sDown.z = (sDown.z * cos) - (across.z * sin);
     }
 
-    sStain = &sStains[sNext];
-    if (request->isMouth) {
-        // Never more than two on top of each other, or eating would clean the rest of him
-        s32 found = 0;
-
-        for (i = 0; i < MAX_STAINS; i++) {
-            if ((sStains[i].triangleCount > 0) && (sStains[i].texture >= MOUTH_TEXTURE) && (++found == 2)) {
-                sStain = &sStains[i];
-            }
+    if (Collect(spot, texture)) {
+        Describe(&sOwn.spots[spot], texture);
+        if (!isFace) {
+            sNext = (sNext + 1) % MAX_SPLASHES;
         }
+    } else {
+        sOwn.spots[spot].isUsed = false;
     }
-    sStain->cornerCount = sStain->triangleCount = 0;
-    sStain->limb = sChosenLimb;
-    sStain->shape = sShapes[sChosenLimb];
-    sStain->texture = request->isMouth ? (MOUTH_TEXTURE + player->transformation) : (s32)(Rand_ZeroOne() * (MOUTH_TEXTURE - 0.01f));
-    sStain->lastFrame = 0;
-    sPass = PASS_COLLECT;
-    for (i = 1; i <= LIMB_COUNT; i++) {
-        // What he holds changes all the time, so that only has its own stains.
-        if ((i == sChosenLimb) || (!IsHand(i) && !IsHand(sChosenLimb))) {
-            VisitLimb(i);
-        }
-    }
-    if ((sStain->triangleCount > 0) && (sStain == &sStains[sNext])) {
-        sNext = (sNext + 1) % MAX_STAINS;
-    }
+    Tell(spot);
 }
 
-static void DrawStains(PlayState* play) {
+static void DrawStains(PlayState* play, u32 id) {
     GraphicsContext* gfxCtx = play->state.gfxCtx;
     static Mtx* sMtx[LIMB_COUNT + 1];
     s32 isStarted = false;
@@ -695,7 +909,7 @@ static void DrawStains(PlayState* play) {
         sMtx[i] = NULL;
     }
     for (i = 0; i < MAX_STAINS; i++) {
-        Stain* stain = &sStains[i];
+        Stain* stain = &sBlood->stains[i];
         s32 joint;
 
         if ((stain->triangleCount == 0) || (sShapes[stain->limb] == NULL) || (sShapes[stain->limb] != stain->shape)) {
@@ -716,8 +930,19 @@ static void DrawStains(PlayState* play) {
         }
         if (stain->texture != texture) {
             texture = stain->texture;
-            gDPLoadTextureBlock(POLY_OPA_DISP++, sTextures[texture], G_IM_FMT_I, G_IM_SIZ_8b, TEXTURE_SIZE, TEXTURE_SIZE, 0,
-                                G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 5, 5, G_TX_NOLOD, G_TX_NOLOD);
+            if (texture >= FACE_TEXTURE) {
+                u8* face = GetFace(sBlood->form, texture - FACE_TEXTURE);
+
+                if (face == NULL) {
+                    break; // They are the last ones.
+                }
+                gDPLoadTextureBlock(POLY_OPA_DISP++, face, G_IM_FMT_I, G_IM_SIZ_8b, FACE_SIZE, FACE_SIZE, 0,
+                                    G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 6, 6, G_TX_NOLOD, G_TX_NOLOD);
+            } else {
+                gDPLoadTextureBlock(POLY_OPA_DISP++, sTextures[texture], G_IM_FMT_I, G_IM_SIZ_8b, TEXTURE_SIZE, TEXTURE_SIZE,
+                                    0, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 5, 5, G_TX_NOLOD,
+                                    G_TX_NOLOD);
+            }
         }
 
         // In between two frames, these joints have to move in the same way as those of the body.
@@ -738,7 +963,7 @@ static void DrawStains(PlayState* play) {
                         Matrix_Put(&sJointMtx[joint]);
                         sMtx[joint] = Matrix_Finalize(gfxCtx);
                     }
-                    gEXMatrixGroupDecomposed(POLY_OPA_DISP++, STAIN_ID + (i * 0x20) + joint, G_EX_PUSH, G_MTX_MODELVIEW,
+                    gEXMatrixGroupDecomposed(POLY_OPA_DISP++, id + (i * 0x20) + joint, G_EX_PUSH, G_MTX_MODELVIEW,
                                              component, component, component, component, component, G_EX_COMPONENT_SKIP,
                                              G_EX_COMPONENT_SKIP, G_EX_ORDER_LINEAR, G_EX_EDIT_NONE);
                     gSPMatrix(POLY_OPA_DISP++, sMtx[joint], G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
@@ -766,9 +991,10 @@ static void DrawStains(PlayState* play) {
 }
 
 void Bloody_AfterPlayerDraw(PlayState* play, Player* player) {
-    if ((sJointCount == 0) || (player->transformation != sForm)) {
+    if ((sJointCount == 0) || (player->transformation != sOwn.form)) {
         return;
     }
+    sBlood = &sOwn;
     if (!sHasTextures) {
         MakeTextures();
     }
@@ -783,6 +1009,128 @@ void Bloody_AfterPlayerDraw(PlayState* play, Player* player) {
             sRequests[i] = sRequests[i + 1];
         }
     }
-    DrawStains(play);
+    DrawStains(play, STAIN_ID);
     Matrix_Pop();
+}
+
+// ---- The others ----
+
+// The one in gLinkPeer was just drawn.
+void Bloody_AfterFriendDraw(PlayState* play, Player* player) {
+    Blood* blood = sTheirs[gLinkPeer];
+    s32 i;
+
+    if ((blood == NULL) || (sJointCount == 0) || (player->transformation != blood->form) || !Blood_IsEnabled()) {
+        return;
+    }
+    if (!sHasTextures) {
+        MakeTextures();
+    }
+    sBlood = blood;
+    Matrix_Push();
+    for (i = 0; (blood->missing != 0) && (i < MAX_SPOTS); i++) {
+        Spot* spot = &blood->spots[i];
+
+        // One at a time here too. A part of him that can't be seen right now comes later.
+        if ((blood->missing & (1u << i)) && (sShapes[spot->limb] != NULL)) {
+            blood->missing &= ~(1u << i);
+            Find(spot);
+            Collect(i, spot->texture);
+            break;
+        }
+    }
+    DrawStains(play, STAIN_ID + ((gLinkPeer + 1) * 0x800));
+    Matrix_Pop();
+    sBlood = &sOwn;
+}
+
+// Someone new, who knows nothing about us and has nothing on them
+void Bloody_Meet(s32 peer) {
+    s32 i;
+
+    if (sTheirs[peer] != NULL) {
+        bzero(sTheirs[peer], sizeof(Blood));
+    }
+    sUntold[peer] = 0;
+    for (i = 0; i < MAX_SPOTS; i++) {
+        if (sOwn.spots[i].isUsed) {
+            sUntold[peer] |= 1u << i;
+        }
+    }
+}
+
+// Every update, for everyone who has the mod
+void Bloody_TellFriend(s32 peer) {
+    u32 words[SPOTS_AT_ONCE * SPOT_WORDS];
+    s32 size = 0;
+    s32 i;
+
+    for (i = 0; (sUntold[peer] != 0) && (i < MAX_SPOTS) && (size < ARRAY_COUNT(words)); i++) {
+        Spot* spot = &sOwn.spots[i];
+        u32* to = &words[size];
+
+        if (!(sUntold[peer] & (1u << i))) {
+            continue;
+        }
+        sUntold[peer] &= ~(1u << i);
+        to[0] = (i << 24) | (spot->limb << 16) | (spot->texture << 8) | (spot->isUsed ? (sOwn.form + 1) : 0);
+        to[1] = LINK_PACK(spot->center[0], spot->center[1]);
+        to[2] = LINK_PACK(spot->center[2], spot->radius);
+        to[3] = ((u32)(u8)spot->normal[0] << 24) | ((u8)spot->normal[1] << 16) | ((u8)spot->normal[2] << 8) |
+                (u8)spot->down[0];
+        to[4] = ((u8)spot->down[1] << 8) | (u8)spot->down[2];
+        size += SPOT_WORDS;
+    }
+    if (size > 0) {
+        Link_SendTo(peer, LINK_BLOOD, words, size);
+    }
+}
+
+void Bloody_OnFriend(s32 peer, u32* words, s32 size) {
+    Blood* blood = sTheirs[peer];
+
+    if (blood == NULL) {
+        blood = sTheirs[peer] = recomp_alloc(sizeof(Blood));
+        if (blood == NULL) {
+            return;
+        }
+        bzero(blood, sizeof(Blood));
+    }
+    for (; size >= SPOT_WORDS; size -= SPOT_WORDS, words += SPOT_WORDS) {
+        u32 index = words[0] >> 24;
+        s32 limb = (words[0] >> 16) & 0xFF;
+        s32 texture = (words[0] >> 8) & 0xFF;
+        s32 form = (words[0] & 0xFF) - 1;
+        s32 isFace = index >= MAX_SPLASHES;
+        Spot* spot;
+        s32 i;
+
+        if ((index >= MAX_SPOTS) || (limb > LIMB_COUNT) || (form >= PLAYER_FORM_MAX) ||
+            (texture >= (FACE_TEXTURE + MAX_FACES)) || ((form >= 0) && (isFace != (texture >= FACE_TEXTURE)))) {
+            continue;
+        }
+        spot = &blood->spots[index];
+        for (i = 0; i < (isFace ? FACE_PARTS : 1); i++) {
+            blood->stains[isFace ? (MAX_SPLASHES + ((index - MAX_SPLASHES) * FACE_PARTS) + i) : index].triangleCount = 0;
+        }
+        spot->isUsed = (form >= 0) && (limb > 0);
+        if (!spot->isUsed) {
+            blood->missing &= ~(1u << index);
+            continue;
+        }
+        blood->form = form;
+        blood->missing |= 1u << index;
+        spot->limb = limb;
+        spot->texture = texture;
+        spot->center[0] = LINK_HIGH(words[1]);
+        spot->center[1] = LINK_LOW(words[1]);
+        spot->center[2] = LINK_HIGH(words[2]);
+        spot->radius = LINK_LOW(words[2]);
+        spot->normal[0] = (s8)(words[3] >> 24);
+        spot->normal[1] = (s8)(words[3] >> 16);
+        spot->normal[2] = (s8)(words[3] >> 8);
+        spot->down[0] = (s8)words[3];
+        spot->down[1] = (s8)(words[4] >> 8);
+        spot->down[2] = (s8)words[4];
+    }
 }

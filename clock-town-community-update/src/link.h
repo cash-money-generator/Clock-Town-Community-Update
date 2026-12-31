@@ -27,6 +27,12 @@ typedef enum {
     LINK_TRACER,
     LINK_SOUND,
     LINK_MEMORY,    // Part of something that stays in an area, see MemoryKind
+    LINK_BLOOD,     // On the one who sends it. Older versions ignore this, so the build stays the same.
+    LINK_RULES,     // The host: whether players can hurt each other. Ignored by older versions as well.
+    LINK_PVP,       // A player hit another one.
+    LINK_VEST,      // It went off.
+    LINK_POLICE,    // Switched on or off in the debug menu
+    LINK_SWITCH_PVP, // The same for hurting each other
 } LinkEvent;
 
 // What is remembered of every area. Whoever wasn't there hears about it in the background, wherever they are.
@@ -90,6 +96,9 @@ Actor* Link_FindActor(PlayState* play, u32 key);
 u32 Link_Word(f32 value);
 f32 Link_Float(u32 word);
 void Link_Copy(void* to, void* from, s32 words);
+s32 Link_IsPvp(void);
+s32 Link_IsTogether(void);
+void Link_SwitchPvp(s32 isOn); // Whether players can hurt each other
 void Link_HurtFriend(Actor* friend, s32 damage, s32 push, s16 yaw);
 void Link_AddShow(LinkShow kind, s32 index, void* data, s32 bytes);
 
@@ -111,6 +120,12 @@ s32 Link_GetUs(void);
 void Vehicle_Describe(PlayState* play);
 void Vehicle_See(u32* words, s32 size);
 void Vehicle_Unsee(void);
+s32 Vehicle_IsTogether(s32 peer); // In the same vehicle as our own player
+void Vest_OnLink(s32 peer);
+void Vest_ForgetFriend(s32 peer);
+s32 Vest_IsFriendBlownUp(s32 peer);
+s32 Vest_DrawFriend(Actor* friend, PlayState* play, ActorFunc draw);
+void Pvp_OnHit(PlayState* play, Player* player, u32* words);
 s32 Vehicle_GetPose(Player* player);
 void Vehicle_DrawFriend(PlayState* play);
 void Vehicle_DrawFriendPlayer(Actor* actor, PlayState* play);

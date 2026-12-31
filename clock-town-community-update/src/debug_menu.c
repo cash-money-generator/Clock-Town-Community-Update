@@ -12,16 +12,20 @@
 #define HOUR 0x10000 / 24
 #define FIRST_HOUR 6 // Of a day, which ends at 5
 #define LEFT 68
-#define TOP 50
+#define TOP 38
 #define RIGHT 252
-#define BOTTOM 155
+#define BOTTOM (Link_IsTogether() ? 182 : 169)
+#define STUCK_TIME 20 // How long both buttons are held to open it when nothing else works
 #define TEXT_SIZE 3000
 
 typedef enum {
     ROW_TIME,
     ROW_DAY,
     ROW_CLOCK,
+    ROW_POLICE,
     ROW_STARS,
+    ROW_RESPAWN,
+    ROW_PVP, // Only together with others
     ROW_MAX,
 } Row;
 
@@ -30,6 +34,8 @@ static u8 sIsSeen;     // The game would let the player pause, so the menu may s
 static u8 sIsWaiting;  // For all buttons to be let go
 static u8 sIsStopped;  // The clock
 static u8 sIsRefused;
+static u8 sIsForced; // Opened while the game was waiting for something else
+static s16 sHoldTime;
 static s8 sRow;
 static s8 sHour; // Since the start of the day, or -1 for no change
 static s8 sDay;
@@ -78,6 +84,38 @@ static void Travel(PlayState* play, Player* player) {
     Audio_PlaySfx(NA_SE_SY_DECIDE);
 }
 
+// For whoever is stuck: back to where he came into the area, whatever the game is waiting for.
+static void Respawn(PlayState* play) {
+    MessageContext* msgCtx = &play->msgCtx;
+
+    if ((play->transitionTrigger != TRANS_TRIGGER_OFF) || (play->transitionMode != TRANS_MODE_OFF)) {
+        sIsRefused = true;
+        Audio_PlaySfx(NA_SE_SY_ERROR);
+        return;
+    }
+    msgCtx->msgLength = 0;
+    msgCtx->msgMode = MSGMODE_NONE;
+    msgCtx->currentTextId = 0;
+    msgCtx->stateTimer = 0;
+    msgCtx->ocarinaMode = OCARINA_MODE_END;
+    gSaveContext.save.saveInfo.playerData.health = MAX(gSaveContext.save.saveInfo.playerData.health, 0x30);
+    gSaveContext.save.cutsceneIndex = 0;
+    gSaveContext.nextCutsceneIndex = 0xFFEF;
+    gSaveContext.respawnFlag = 0;
+    play->nextEntrance = gSaveContext.save.entrance;
+    play->transitionType = TRANS_TYPE_FADE_BLACK;
+    play->transitionTrigger = TRANS_TRIGGER_START;
+    sIsOpen = false;
+    Audio_PlaySfx(NA_SE_SY_DECIDE);
+}
+
+static void SwitchPolice(s32 isOn) {
+    u32 word = isOn;
+
+    Wanted_Switch(isOn);
+    Link_Send(LINK_POLICE, &word, 1);
+}
+
 static void Change(s32 step) {
     s32 hour;
 
@@ -106,10 +144,19 @@ static void Change(s32 step) {
                 Link_Send(LINK_CLOCK, &isStopped, 1);
             }
             break;
+        case ROW_POLICE:
+            SwitchPolice(!Wanted_IsEnabled());
+            break;
+        case ROW_PVP:
+            Link_SwitchPvp(!Link_IsPvp());
+            break;
         case ROW_STARS:
             if (!Wanted_IsEnabled()) {
-                Audio_PlaySfx(NA_SE_SY_ERROR);
-                return;
+                if (step < 0) {
+                    Audio_PlaySfx(NA_SE_SY_ERROR);
+                    return;
+                }
+                SwitchPolice(true);
             }
             Wanted_SetStars(CLAMP(Wanted_GetStars() + step, 0, 6));
             return; // Has its own sound
@@ -126,16 +173,95 @@ static void Press(PlayState* play, Player* player, u16 press, s32 x, s32 y) {
         return;
     }
     if (y != 0) {
-        sRow = (sRow + y + ROW_MAX) % ROW_MAX;
+        s32 count = Link_IsTogether() ? ROW_MAX : ROW_PVP;
+
+        sRow = (sRow + y + count) % count;
         sIsRefused = false;
         Audio_PlaySfx(NA_SE_SY_CURSOR);
     } else if (x != 0) {
         Change(x);
     } else if (press & BTN_A) {
-        if (sRow == ROW_CLOCK) {
+        if ((sRow == ROW_CLOCK) || (sRow == ROW_POLICE) || (sRow == ROW_PVP)) {
             Change(1);
+        } else if (sRow == ROW_RESPAWN) {
+            Respawn(play);
         } else if (IsChanged()) {
             Travel(play, player);
+        }
+    }
+}
+
+static void Open(s32 row) {
+    sIsOpen = sIsWaiting = true;
+    sIsRefused = sIsForced = false;
+    sHour = -1;
+    sRow = row;
+    sDay = GetDay();
+    sRepeat = 0;
+    sHeldTime = gSaveContext.save.time;
+    GunWheel_Cancel();
+    Audio_PlaySfx(NA_SE_SY_DECIDE);
+}
+
+static void Control(PlayState* play, Player* player, Input* input) {
+    s32 x = 0;
+    s32 y = 0;
+
+    if ((input->cur.stick_x > 35) || (input->cur.button & BTN_DRIGHT)) {
+        x = 1;
+    } else if ((input->cur.stick_x < -35) || (input->cur.button & BTN_DLEFT)) {
+        x = -1;
+    } else if ((input->cur.stick_y < -35) || (input->cur.button & BTN_DDOWN)) {
+        y = 1;
+    } else if ((input->cur.stick_y > 35) || (input->cur.button & BTN_DUP)) {
+        y = -1;
+    }
+    if ((x == 0) && (y == 0)) {
+        sRepeat = 0;
+    } else if ((++sRepeat != 1) && ((sRepeat < 10) || ((sRepeat % 3) != 0) || (sRow >= ROW_CLOCK))) {
+        x = y = 0; // Held: goes on after half a second
+    }
+    Press(play, player, input->press.button, x, y);
+}
+
+// Nobody else gets to see any of it.
+static void TakeInput(Input* input) {
+    if (!sIsOpen && (input->cur.button == 0)) {
+        sIsWaiting = false;
+    }
+    input->press.button = input->cur.button = 0;
+    input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
+}
+
+// The check below isn't reached while a text is open. Whoever is stuck there holds the buttons a little longer.
+RECOMP_HOOK("Play_UpdateTransition") void DebugMenu_BeforeTransition(PlayState* play) {
+    Input* input = CONTROLLER1(&play->state);
+    Player* player = GET_PLAYER(play);
+
+    if ((player == NULL) || (gSaveContext.gameMode != GAMEMODE_NORMAL) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
+        (play->transitionMode != TRANS_MODE_OFF) || (IS_PAUSED(&play->pauseCtx) && !Link_IsTogether())) {
+        sHoldTime = 0;
+        if (sIsForced) {
+            sIsOpen = sIsWaiting = sIsForced = false;
+        }
+        return;
+    }
+    if (!sIsOpen && (GET_SETTING(u32, "debug_menu") == 0) && CHECK_BTN_ALL(input->cur.button, BTN_L | BTN_START)) {
+        if (++sHoldTime == STUCK_TIME) {
+            Open(ROW_RESPAWN);
+            sIsForced = true;
+        }
+    } else {
+        sHoldTime = 0;
+    }
+    if (sIsForced) {
+        if (sIsOpen) {
+            Control(play, player, input);
+        }
+        sIsSeen = true;
+        TakeInput(input);
+        if (!sIsOpen && !sIsWaiting) {
+            sIsForced = false;
         }
     }
 }
@@ -144,52 +270,25 @@ static void Press(PlayState* play, Player* player, u16 press, s32 x, s32 y) {
 RECOMP_HOOK("KaleidoSetup_Update") void DebugMenu_OnPauseCheck(PlayState* play) {
     Input* input = CONTROLLER1(&play->state);
     Player* player = GET_PLAYER(play);
-    u16 press = input->press.button;
-    s32 x = 0;
-    s32 y = 0;
 
-    if ((player == NULL) || IS_PAUSED(&play->pauseCtx) || (play->gameOverCtx.state != GAMEOVER_INACTIVE) ||
+    if ((player == NULL) || sIsForced || IS_PAUSED(&play->pauseCtx) || (play->gameOverCtx.state != GAMEOVER_INACTIVE) ||
         (play->transitionTrigger != TRANS_TRIGGER_OFF) || (play->transitionMode != TRANS_MODE_OFF)) {
         return;
     }
     if (!sIsOpen) {
-        if ((GET_SETTING(u32, "debug_menu") == 0) && CHECK_BTN_ALL(input->cur.button, BTN_L) && (press & BTN_START) &&
+        if ((GET_SETTING(u32, "debug_menu") == 0) && CHECK_BTN_ALL(input->cur.button, BTN_L) && (input->press.button & BTN_START) &&
             IsSafeToAttack(play, player)) {
-            sIsOpen = sIsWaiting = true;
-            sIsRefused = false;
-            sHour = -1;
-            sRow = ROW_TIME;
-            sDay = GetDay();
-            sRepeat = 0;
-            sHeldTime = gSaveContext.save.time;
-            GunWheel_Cancel();
-            Audio_PlaySfx(NA_SE_SY_DECIDE);
+            Open(ROW_TIME);
         }
     } else {
-        if ((input->cur.stick_x > 35) || (input->cur.button & BTN_DRIGHT)) {
-            x = 1;
-        } else if ((input->cur.stick_x < -35) || (input->cur.button & BTN_DLEFT)) {
-            x = -1;
-        } else if ((input->cur.stick_y < -35) || (input->cur.button & BTN_DDOWN)) {
-            y = 1;
-        } else if ((input->cur.stick_y > 35) || (input->cur.button & BTN_DUP)) {
-            y = -1;
-        }
-        if ((x == 0) && (y == 0)) {
-            sRepeat = 0;
-        } else if ((++sRepeat != 1) && ((sRepeat < 10) || ((sRepeat % 3) != 0) || (sRow >= ROW_CLOCK))) {
-            x = y = 0; // Held: goes on after half a second
-        }
-        Press(play, player, press, x, y);
+        Control(play, player, input);
+    }
+    if ((sRow == ROW_PVP) && !Link_IsTogether()) {
+        sRow = ROW_RESPAWN; // The others have left.
     }
     sIsSeen = true;
     if (sIsOpen || sIsWaiting) {
-        if (!sIsOpen && (input->cur.button == 0)) {
-            sIsWaiting = false;
-        }
-        // Nobody else gets to see any of it.
-        input->press.button = input->cur.button = 0;
-        input->cur.stick_x = input->cur.stick_y = input->rel.stick_x = input->rel.stick_y = 0;
+        TakeInput(input);
     }
 }
 
@@ -255,17 +354,27 @@ void DebugMenu_Draw(PlayState* play) {
     GfxPrint_Printf(&printer, "%d", sDay);
     PrintRow(&printer, ROW_CLOCK, "Clock", false);
     GfxPrint_Printf(&printer, sIsStopped ? "stopped" : "running");
+    PrintRow(&printer, ROW_POLICE, "Police", false);
+    GfxPrint_Printf(&printer, Wanted_IsEnabled() ? "on" : "off");
     PrintRow(&printer, ROW_STARS, "Stars", false);
     if (Wanted_IsEnabled()) {
         GfxPrint_Printf(&printer, "%d", Wanted_GetStars());
     } else {
         GfxPrint_Printf(&printer, "off");
     }
+    PrintRow(&printer, ROW_RESPAWN, "Respawn", false);
+    if (Link_IsTogether()) {
+        PrintRow(&printer, ROW_PVP, "PVP", false);
+        GfxPrint_Printf(&printer, Link_IsPvp() ? "on" : "off");
+    }
 
     GfxPrint_SetPosPx(&printer, LEFT + 10, BOTTOM - 21);
     if (sIsRefused) {
         GfxPrint_SetColor(&printer, 255, 110, 90, 255);
         GfxPrint_Printf(&printer, "Not right now");
+    } else if (sRow == ROW_RESPAWN) {
+        GfxPrint_SetColor(&printer, 120, 255, 140, 255);
+        GfxPrint_Printf(&printer, "A: to the entrance");
     } else if (IsChanged()) {
         GfxPrint_SetColor(&printer, 120, 255, 140, 255);
         GfxPrint_Printf(&printer, "A: go to this time");

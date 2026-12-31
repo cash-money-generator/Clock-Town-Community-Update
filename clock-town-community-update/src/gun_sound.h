@@ -26,6 +26,7 @@ typedef enum {
     GUN_SOUND_MUNCH,
     GUN_SOUND_TEAR,
     GUN_SOUND_TAP, // Its feet
+    GUN_SOUND_CANNON, // Rockets and cannons of the army
     GUN_SOUND_DATA_MAX,
     GUN_SOUND_GUNNER = GUN_SOUND_DATA_MAX, // The AK of someone else
     GUN_SOUND_ROTOR,

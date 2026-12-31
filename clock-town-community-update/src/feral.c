@@ -387,7 +387,7 @@ static void Bite(PlayState* play, Player* player, s32 time) {
         case 5: // Teeth in
             Actor_PlaySfx(body, NA_SE_EN_DODO_M_EAT);
             if (bleeds) {
-                Bloody_Mouth((data->bites == 0) ? 2 : 1);
+                Bloody_Mouth(2);
                 Blood_SpawnDroplets(play, &meat, 6, 3.0f, 5.0f);
             }
             break;

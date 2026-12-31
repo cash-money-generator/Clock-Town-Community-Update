@@ -44,8 +44,32 @@ static s16 sMapWasOff;
 static u8 sStarTex[STAR_TEX_SIZE * STAR_TEX_SIZE] __attribute__((aligned(8)));
 static u8 sHasStarTex;
 
+// Switched on or off in the debug menu, by anyone. It lasts until the setting itself changes, or that of the host.
+static s8 sSwitch = -1;
+static u32 sSwitchedSetting;
+
 s32 Wanted_IsEnabled(void) {
-    return GET_SETTING(u32, "wanted_level") == 0;
+    u32 setting = GET_SETTING(u32, "wanted_level");
+
+    if (setting != sSwitchedSetting) {
+        sSwitchedSetting = setting;
+        sSwitch = -1;
+    }
+    return (sSwitch >= 0) ? sSwitch : (setting == 0);
+}
+
+// -1 if nobody has touched it
+s32 Wanted_GetSwitch(void) {
+    Wanted_IsEnabled();
+    return sSwitch;
+}
+
+void Wanted_Switch(s32 isOn) {
+    Wanted_IsEnabled();
+    sSwitch = isOn != 0;
+    if (!sSwitch) {
+        Wanted_Clear();
+    }
 }
 
 s32 Wanted_GetStars(void) {

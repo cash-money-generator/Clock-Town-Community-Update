@@ -1,9 +1,9 @@
 [manifest]
 id = "mm_recomp_multiplayer"
-version = "0.11.0"
+version = "0.12.0"
 display_name = "Multiplayer"
 description = """
-Play with a friend over the network, or with up to three. You see each other and share townspeople, animals, enemies, items, masks, songs, the bank and the clock, and what one of you beats is gone for the others as well. Each has their own rupees, ammo, health, vehicle and horse. Whoever joins gets the items and the mod settings of the host. In different areas each game goes on by itself. The Song of Time resets everyone's game. \
+Play with a friend over the network, or with up to three. You see each other and share townspeople, animals, enemies, items, masks, songs, the bank and the clock, and what one of you beats is gone for the others as well. Each has their own rupees, ammo, health, vehicle and horse. The maps show where everyone is. Whoever joins gets the items and the mod settings of the host. In different areas each game goes on by itself. The Song of Time resets everyone's game. \
 Hold L and press R in the game for the menu. The host picks Host and sends the code to the others. They paste it and pick Join. No port has to be opened. Players connect directly whenever that's possible, and through a small server when it isn't. Hosting without that server is possible too: with codes that both sides send, with your own port, or by address. \
 For Windows, Linux (also Steam Deck) and Mac, and those can play together."""
 short_description = "Play with a friend over the network."
@@ -44,6 +44,14 @@ description = "Press T to write to the other players, Enter to send it and Esc t
 type = "Enum"
 options = [ "On", "Off" ]
 default = "On"
+
+[[manifest.config_options]]
+id = "pvp"
+name = "PVP"
+description = "Players can hurt each other with everything they have. The setting of the host counts for everyone, and can be changed while playing."
+type = "Enum"
+options = [ "Off", "On" ]
+default = "Off"
 
 [[manifest.config_options]]
 id = "port"

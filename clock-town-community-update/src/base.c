@@ -461,6 +461,7 @@ RECOMP_HOOK_RETURN("Actor_UpdateAll") void AttackNpcs_PostUpdateAll(void) {
     Sneakers_PostUpdate(play);
     Army_Update(play);
     AddNpcColliders(play);
+    Pvp_AddColliders(play);
     Reactions_UpdateAlarm(play, GET_PLAYER(play));
     Army_ScarePeople(play, GET_PLAYER(play));
     Sprout_Update(play); // Late as well, for the same reason
@@ -950,13 +951,14 @@ RECOMP_HOOK_RETURN("CollisionCheck_AT") void AttackNpcs_PostHitDetection(void) {
     }
 
     Army_ProcessHits(play);
+    Pvp_ProcessHits(play);
 
     for (i = 0; i < colChkCtx->colACCount; i++) {
         Collider* col = colChkCtx->colAC[i];
         ColliderElement* elem;
 
         // This also skips NPCs that were already defeated earlier in this loop.
-        if ((col == NULL) || (col->actor == NULL) || !IsAttackable(col->actor, player)) {
+        if ((col == NULL) || (col->actor == NULL) || Link_IsFriend(col->actor) || !IsAttackable(col->actor, player)) {
             continue;
         }
 

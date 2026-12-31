@@ -1,5 +1,9 @@
-MULTIPLAYER 0.10.0 - for Zelda 64: Recompiled 1.2.2 on Windows, Linux and Mac
+CLOCK TOWN COMMUNITY UPDATE - for Zelda 64: Recompiled 1.2.2 on Windows, Linux and Mac
 
+With Multiplayer (Multiplayer.nrm) and Keys and Mouse (Keys-and-Mouse.nrm). To play by yourself, just
+leave Multiplayer switched off. The controls are in the descriptions in the Mods menu.
+
+MULTIPLAYER
 For 2 players, and up to 4. You see each other, and share townspeople, animals, enemies, items,
 masks, songs, the bank and the clock. Each of you has your own rupees, ammo, health and horse.
 In different areas each game goes on by itself, and the Song of Time resets everyone's game.
@@ -52,6 +56,9 @@ GOOD TO KNOW
 - Whoever joins also plays with the host's settings of Clock Town Community Update.
 - With 3 or 4 players everything between those who joined goes through the host, so they see
   each other a little later than they see the host. The host's connection matters most.
+- Everyone is on the map and the small map, in their own color.
+- If you are ever stuck, hold L and Start for a second and choose Respawn (needs Clock Town Community
+  Update).
 - T opens the chat. Enter sends, Esc stops.
 - Your name and color are also in this mod's settings. Whatever you changed last counts.
 

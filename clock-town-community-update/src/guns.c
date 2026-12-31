@@ -871,6 +871,7 @@ static f32 Trace(PlayState* play, Player* player, Vec3f* from, Vec3f* dir, f32 l
         Collider* col = colChkCtx->colAC[i];
         Actor* actor;
         s32 isNpc;
+        s32 isFriend;
         s32 isHead = false;
         f32 dist;
 
@@ -881,8 +882,18 @@ static f32 Trace(PlayState* play, Player* player, Vec3f* from, Vec3f* dir, f32 l
         if ((actor == NULL) || (actor == &player->actor) || (actor == sTraceIgnored) || (actor->update == NULL)) {
             continue;
         }
-        isNpc = IsAttackable(actor, player);
-        dist = HitCollider(from, dir, col, isNpc);
+        isFriend = Link_IsFriend(actor);
+        isNpc = !isFriend && IsAttackable(actor, player);
+        dist = HitCollider(from, dir, col, isNpc || isFriend);
+        if (isFriend) {
+            Vec3f* head = &((Player*)actor)->bodyPartsPos[PLAYER_BODYPART_HEAD];
+            f32 headDist = HitSphere(from, dir, head->x, head->y, head->z, 9.0f);
+
+            if ((headDist >= 0.0f) && (Math_Vec3f_DistXYZ(head, &actor->world.pos) < 150.0f)) {
+                dist = headDist;
+                isHead = true;
+            }
+        }
         if ((dist < 0.0f) && (sTraceWidth > 0.0f) && (col->shape == COLSHAPE_CYLINDER)) {
             Cylinder16* dim = &((ColliderCylinder*)col)->dim;
             f32 middle = CLAMP(from->y, dim->pos.y + dim->yShift, dim->pos.y + dim->yShift + dim->height);
@@ -920,6 +931,13 @@ f32 Guns_Trace(PlayState* play, Player* player, Vec3f* from, Vec3f* dir, f32 len
     sTraceWidth = 0.0f;
     *poly = (sTraceBgId == BGCHECK_SCENE) ? sTracePoly : NULL;
     return length;
+}
+
+// The door, block or web that the last trace ended at, or NULL
+Actor* Guns_GetTracedActor(PlayState* play) {
+    DynaPolyActor* dyna = (sTraceBgId == BGCHECK_SCENE) ? NULL : DynaPoly_GetActor(&play->colCtx, sTraceBgId);
+
+    return (dyna != NULL) ? &dyna->actor : NULL;
 }
 
 static void AddSparks(Vec3f* pos, const Vec3f* dir, s32 count, f32 speed) {
@@ -991,7 +1009,7 @@ static void HitEverythingElse(PlayState* play, Player* player, GunHit* hit) {
 
 // Whatever a flame touched. Only now and then for the things that take damage every time.
 void Guns_Burn(PlayState* play, Player* player, GunHit* hit, s32 isLoud) {
-    if (Sprout_Burn(hit->actor)) {
+    if (Pvp_Burn(hit->actor) || Sprout_Burn(hit->actor)) {
         return;
     }
     if (IsAttackable(hit->actor, player)) {
@@ -1011,6 +1029,22 @@ void Guns_Burn(PlayState* play, Player* player, GunHit* hit, s32 isLoud) {
         if (index < sEnemyHitCount) {
             sEnemyHits[index].elem.atDmgInfo.dmgFlags = DMG_FIRE_ARROW;
         }
+    }
+}
+
+// Fire on something solid that can burn or melt. The game itself knows what happens then.
+void Guns_BurnSolid(PlayState* play, Player* player, GunHit* hit) {
+    s32 index = sEnemyHitCount;
+
+    hit->damage = 2.0f;
+    HitEverythingElse(play, player, hit);
+    if (index < sEnemyHitCount) {
+        ColliderCylinder* collider = &sEnemyHits[index];
+
+        collider->elem.atDmgInfo.dmgFlags = DMG_FIRE_ARROW;
+        collider->dim.radius = 20;
+        collider->dim.height = 40;
+        collider->dim.yShift = -20;
     }
 }
 
@@ -1089,7 +1123,7 @@ static void UpdateBullets(PlayState* play, Player* player) {
             if (IsSafeToAttack(play, player)) {
                 Corpse_Shoot(play, hit);
             }
-        } else if (Sprout_Shoot(play, hit)) {
+        } else if (Pvp_Shoot(play, hit) || Sprout_Shoot(play, hit)) {
             // Nothing else to do
         } else if (Army_Shoot(play, player, hit)) {
             AddSparks(&hit->pos, &back, 5, 8.0f);

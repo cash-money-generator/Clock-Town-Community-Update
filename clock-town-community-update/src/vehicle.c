@@ -220,6 +220,15 @@ static s32 IsOurs(void) {
     return (sRide != 0) ? (sIsTheirs && (gLinkPeer == (sRide - 1))) : !sIsTheirs;
 }
 
+s32 Vehicle_IsTogether(s32 peer) {
+    s32 us = Link_GetUs();
+
+    if (sRide != 0) {
+        return (sRide == (peer + 1)) || (sAllTheirs[peer].riding == sRide);
+    }
+    return sDriving && (sAllTheirs[peer].riding == (us + 1));
+}
+
 s32 Vehicle_IsAttack(Collider* attack) {
     return attack == &sAttack.base;
 }
@@ -2957,6 +2966,9 @@ void Vehicle_DrawFriendPlayer(Actor* actor, PlayState* play) {
     }
     draw = Vest_GetPlayerDraw(GET_PLAYER(play), draw);
     if (draw == NULL) {
+        return;
+    }
+    if (Vest_DrawFriend(actor, play, draw)) {
         return;
     }
     sPlayerDraw = draw;

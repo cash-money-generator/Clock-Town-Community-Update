@@ -389,6 +389,10 @@ void Bloody_BeforePlayerDraw(PlayState* play, Player* player);
 void Bloody_AfterLimb(s32 limbIndex, Gfx* drawn, Gfx* own);
 void Bloody_AfterPlayerDraw(PlayState* play, Player* player);
 void Bloody_Reset(void);
+void Bloody_AfterFriendDraw(PlayState* play, Player* player);
+void Bloody_Meet(s32 peer);
+void Bloody_TellFriend(s32 peer);
+void Bloody_OnFriend(s32 peer, u32* words, s32 size);
 
 f32 Corpse_GetTwitch(NpcData* data);
 void Corpse_UpdateBomber(PlayState* play, Actor* actor, NpcData* data);
@@ -449,6 +453,8 @@ void Guard_Reset(void);
 
 // The wanted level
 s32 Wanted_IsEnabled(void);
+s32 Wanted_GetSwitch(void);
+void Wanted_Switch(s32 isOn);
 s32 Wanted_GetStars(void);
 void Wanted_SetStars(s32 stars);
 void DebugMenu_PreUpdate(PlayState* play);
@@ -521,6 +527,7 @@ s32 GunWheel_IsOpen(void);
 s32 GunWheel_HoldsCamera(void);
 s32 GunWheel_GetNext(s32 gun, s32 step);
 void ModCamera_Start(PlayState* play);
+void ModCamera_SkipEntrance(PlayState* play);
 void ModCamera_Set(PlayState* play, Vec3f* at, Vec3f* eye, f32 fov);
 void ModCamera_End(PlayState* play);
 void ModCamera_Reset(void);
@@ -529,6 +536,9 @@ s32 IsPlayerReady(PlayState* play, Player* player);
 s32 Vehicle_IsEnabled(void);
 s32 Vehicle_IsDriving(void);
 s32 Vehicle_IsPassenger(void);
+void Pvp_AddColliders(PlayState* play);
+void Pvp_ProcessHits(PlayState* play);
+s32 Pvp_Burn(Actor* actor);
 s32 Vehicle_IsCallHeld(Input* input); // L, while on foot
 s32 Vehicle_IsAttack(Collider* attack);
 f32 Vehicle_GetSpeed(void);

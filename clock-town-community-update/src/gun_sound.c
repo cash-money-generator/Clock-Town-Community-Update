@@ -183,6 +183,7 @@ static void PlayInSlot(GunSlot* slot, Vec3f* projectedPos, GunSoundId id, f32 pi
         NA_SE_IT_BIG_BOMB_EXPLOSION, NA_SE_EV_FLAME_IGNITION, NA_SE_EV_FLAME_IGNITION,
         NA_SE_EN_KAICHO_CRY,       NA_SE_EN_KAICHO_ATTACK,  NA_SE_EN_KAICHO_ATTACK,      NA_SE_EN_MIZUBABA1_MOUTH,
         NA_SE_EN_DODO_M_EAT,       NA_SE_EN_CUTBODY,        NA_SE_IT_HOOKSHOT_READY,
+        NA_SE_IT_BOMB_EXPLOSION,
     };
     Instrument** instrument = GetSlot(slot->instrument);
     u16 sfxId = slot->sfxId;
@@ -269,8 +270,10 @@ static void Duck(s32 frames) {
 
 // A shot is just its sample at full volume, once. Anything else at the same time only makes it less sharp.
 void GunSound_Play(Vec3f* projectedPos, GunSoundId id, f32 pitch, f32 loudness) {
-    PlayInSlot(&sSlots[(id <= GUN_SOUND_REVOLVER) ? SLOT_SHOT : SLOT_CLICK], projectedPos, id, pitch, loudness);
-    if (id <= GUN_SOUND_REVOLVER) {
+    s32 isShot = (id <= GUN_SOUND_REVOLVER) || (id == GUN_SOUND_CANNON);
+
+    PlayInSlot(&sSlots[isShot ? SLOT_SHOT : SLOT_CLICK], projectedPos, id, pitch, loudness);
+    if (isShot) {
         Duck(16);
     }
 }

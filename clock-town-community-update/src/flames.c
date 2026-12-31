@@ -3,6 +3,7 @@
 #include "guns.h"
 #include "flames.h"
 #include "vehicle_body.h"
+#include "overlays/actors/ovl_Bg_Icefloe/z_bg_icefloe.h"
 
 // The fire of the flamethrower. It isn't gas but burning fuel: it flies in an arc, spreads on whatever it hits, and keeps
 // burning there for a while, also on water. Everyone it touches catches fire, and so does whoever walks through it, Link too.
@@ -180,6 +181,28 @@ static void Splash(Drop* drop, const Vec3f* normal) {
     drop->life = MIN(drop->life, drop->age + 8);
 }
 
+// Webs burn and ice melts, also from the other player's flames: it's the same web in both games.
+static s32 BurnSolid(PlayState* play, Player* player, Actor* actor, GunHit* hit) {
+    switch (actor->id) {
+        case ACTOR_BG_ICEFLOE:
+            if (((BgIcefloe*)actor)->timer > 60) { // Lying there, neither growing nor melting already
+                ((BgIcefloe*)actor)->timer = 2;
+            }
+            return true;
+        case ACTOR_BG_SPDWEB:
+        case ACTOR_OBJ_ICE_POLY:
+        case ACTOR_OBJ_ICEBLOCK:
+        case ACTOR_OBJ_BIGICICLE:
+        case ACTOR_OBJ_SNOWBALL:
+        case ACTOR_OBJ_SNOWBALL2:
+            hit->actor = actor;
+            Guns_BurnSolid(play, player, hit);
+            return true;
+        default:
+            return false;
+    }
+}
+
 static void CheckDrop(PlayState* play, Player* player, Drop* drop, s32 isLoud) {
     Vec3f dir;
     Vec3f from = drop->prev;
@@ -207,7 +230,7 @@ static void CheckDrop(PlayState* play, Player* player, Drop* drop, s32 isLoud) {
     Guns_Trace(play, player, &from, &dir, length, 7.0f + (drop->size * 0.3f), &hit, &isWall, &poly);
     if (hit.col != NULL) {
         drop->pos = hit.pos;
-        if (!drop->isTheirs) {
+        if (!BurnSolid(play, player, hit.actor, &hit) && !drop->isTheirs) {
             Guns_Burn(play, player, &hit, isLoud);
         }
         dir.x *= -1.0f;
@@ -221,6 +244,16 @@ static void CheckDrop(PlayState* play, Player* player, Drop* drop, s32 isLoud) {
         drop->pos.z = hit.pos.z + (normal.z * 1.5f);
         AddPool(play, &drop->pos, &normal, poly, false);
         Splash(drop, &normal);
+    } else if (isWall) {
+        Actor* solid = Guns_GetTracedActor(play);
+
+        if ((solid != NULL) && BurnSolid(play, player, solid, &hit)) {
+            drop->pos = hit.pos;
+            dir.x *= -1.0f;
+            dir.y *= -1.0f;
+            dir.z *= -1.0f;
+            Splash(drop, &dir);
+        }
     }
     drop->prev = drop->pos;
 }
@@ -324,6 +357,19 @@ static s32 IsInFire(Player* player) {
 
 void Player_Action_26(Player* player, PlayState* play); // Rolling
 
+static void Ignite(Player* player) {
+    Player_AnimSfx_PlayVoice(player, NA_SE_VO_LI_FALL_L);
+    // The game's own fire is out within a second when he runs, and it would knock out a Zora or a Deku at once.
+    sPlayerBurn = (player->transformation == PLAYER_FORM_DEKU) ? 110 : 90;
+}
+
+// Another player set him on fire.
+void Flames_BurnPlayer(Player* player) {
+    if (!player->bodyIsBurning && (sPlayerBurn < 60) && (player->actor.depthInWater <= 20.0f)) {
+        Ignite(player);
+    }
+}
+
 static void BurnPlayer(PlayState* play, Player* player) {
     s32 i;
 
@@ -333,9 +379,7 @@ static void BurnPlayer(PlayState* play, Player* player) {
         return;
     }
     if (!player->bodyIsBurning && (sPlayerBurn == 0) && (player->invincibilityTimer == 0) && IsInFire(player)) {
-        Player_AnimSfx_PlayVoice(player, NA_SE_VO_LI_FALL_L);
-        // The game's own fire is out within a second when he runs, and it would knock out a Zora or a Deku at once.
-        sPlayerBurn = (player->transformation == PLAYER_FORM_DEKU) ? 110 : 90;
+        Ignite(player);
     }
     if (sPlayerBurn > 0) {
         sPlayerBurn--;
