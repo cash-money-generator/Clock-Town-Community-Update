@@ -332,6 +332,8 @@ void Dismember_IgnoreLimbs(s32 isIgnored);
 void Dismember_StartGrip(Actor* actor, s16 side);
 void Dismember_SetGrip(f32 stretch, f32 struggle);
 void Dismember_TurnGrip(const BodyTurn* turn);
+// Someone who isn't held by a limb: all of them hang in this direction, and shake. Ends with Dismember_EndGrip.
+void Dismember_SetLoose(Actor* actor, f32 limp, f32 struggle, const Vec3f* direction);
 s32 Dismember_GetGrip(Vec3f* pos);
 s32 Dismember_CanTearGrip(void);
 s32 Dismember_IsUpperDrawn(void);
@@ -467,6 +469,9 @@ s32 Guard_PushRagdoll(PlayState* play, Actor* actor, NpcData* data, Vec3f* point
 void Reactions_SetBounces(Actor* actor);
 void Reactions_ThrowBody(PlayState* play, Actor* actor, s16 yaw, f32 speed, f32 up);
 void Corpse_TellThrow(Actor* actor);
+void FreezeFrames_OnImpact(PlayState* play, Actor* actor);
+s32 FreezeFrames_OnStrike(PlayState* play, Actor* actor, s32 frames); // Exactly this long and at once, without a sound
+s32 Corpse_Smash(PlayState* play, Actor* actor); // To pieces. False if there is no whole body.
 void Guard_ThrowRagdoll(Actor* actor, const Vec3f* shift, const Vec3f* velocity);
 void Guard_Reset(void);
 
@@ -530,9 +535,11 @@ s32 Izuna_TryStart(PlayState* play, Player* player, Actor* actor, Collider* atta
 void Izuna_BeforePlayerDraw(Player* player);
 void Izuna_AfterPlayerDraw(Player* player);
 void Izuna_Reset(void);
-void Izuna_PreUpdate(void);
 void Izuna_Pose(Vec3s* joints);
 void Army_AddSlash(Vec3f* from, Vec3f* to, f32 width);
+void Army_StartStreaks(PlayState* play); // Light that is only drawn once
+void Army_DrawStreak(PlayState* play, Vec3f* from, Vec3f* to, f32 width, s32 alpha);
+void Army_EndStreaks(PlayState* play);
 
 s32 Execution_IsEnabled(void);
 s32 Execution_IsActive(void);
@@ -567,6 +574,7 @@ void ModCamera_Start(PlayState* play);
 void ModCamera_SkipEntrance(PlayState* play);
 void ModCamera_Set(PlayState* play, Vec3f* at, Vec3f* eye, f32 fov);
 void ModCamera_Shake(PlayState* play, s32 up, s32 side, s32 roll, s32 time);
+void ModCamera_ShakeAny(PlayState* play, s32 up, s32 side, s32 roll, s32 time);
 void ModCamera_End(PlayState* play);
 void ModCamera_Reset(void);
 

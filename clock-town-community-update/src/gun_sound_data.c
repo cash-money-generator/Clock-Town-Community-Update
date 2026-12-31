@@ -9497,6 +9497,10 @@ static const u8 sCannonData[6903] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
+// In guitar_sound_data.c
+extern const u8 gGuitarRiffData[];
+extern const u8 gGuitarBreakData[];
+
 // In the order of GunSoundId
 const GunSoundData gGunSounds[] = {
     { sAkData, 35392, 32000.0f },
@@ -9522,4 +9526,6 @@ const GunSoundData gGunSounds[] = {
     { sTearData, 9744, 16000.0f },
     { sTapData, 1264, 16000.0f },
     { sCannonData, 12272, 22050.0f },
+    { gGuitarRiffData, 12480, 16000.0f },
+    { gGuitarBreakData, 15200, 16000.0f },
 };

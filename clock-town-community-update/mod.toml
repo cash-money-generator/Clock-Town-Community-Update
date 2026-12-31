@@ -1,6 +1,6 @@
 [manifest]
 id = "mm_recomp_attack_all_npcs"
-version = "2.27.0"
+version = "2.29.0"
 display_name = "Clock Town Community Update"
 description = """
 A big update for Clock Town and the world around it, with new things to find, new ways to get around and more life in the streets. Best discovered by playing. \

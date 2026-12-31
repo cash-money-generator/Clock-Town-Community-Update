@@ -184,7 +184,7 @@ static void PlayInSlot(GunSlot* slot, Vec3f* projectedPos, GunSoundId id, f32 pi
         NA_SE_IT_BIG_BOMB_EXPLOSION, NA_SE_EV_FLAME_IGNITION, NA_SE_EV_FLAME_IGNITION,
         NA_SE_EN_KAICHO_CRY,       NA_SE_EN_KAICHO_ATTACK,  NA_SE_EN_KAICHO_ATTACK,      NA_SE_EN_MIZUBABA1_MOUTH,
         NA_SE_EN_DODO_M_EAT,       NA_SE_EN_CUTBODY,        NA_SE_IT_HOOKSHOT_READY,
-        NA_SE_IT_BOMB_EXPLOSION,
+        NA_SE_IT_BOMB_EXPLOSION,   NA_SE_IT_HAMMER_HIT,     NA_SE_EV_WOODBOX_BREAK,
     };
     Instrument** instrument = GetSlot(slot->instrument);
     u16 sfxId = slot->sfxId;
@@ -335,6 +335,26 @@ s32 GunSound_PlayTap(f32 pitch, f32 loudness, f32 pan) {
     sSounds[GUN_SOUND_TAP].pan = pan;
     PlayInSlot(&sSlots[SLOT_TAP], &sPos, GUN_SOUND_TAP, pitch, loudness);
     return true;
+}
+
+// A crack, a deep thud under it, and a boom when it's a hard one
+void GunSound_PlaySlam(f32 near, s32 isHard) {
+    static Vec3f sPos;
+    static f32 sCrack = 0.8f;
+    static f32 sThud = 0.55f;
+    static f32 sBoom = 0.85f;
+    static f32 sVolume;
+
+    sVolume = CLAMP(near, 0.0f, 1.0f);
+    if (sVolume < 0.05f) {
+        return;
+    }
+    AudioSfx_PlaySfx(NA_SE_IT_HAMMER_HIT, &sPos, 4, &sCrack, &sVolume, &gSfxDefaultReverb);
+    AudioSfx_PlaySfx(NA_SE_EV_STONEDOOR_STOP, &sPos, 4, &sThud, &sVolume, &gSfxDefaultReverb);
+    if (isHard) {
+        AudioSfx_PlaySfx(NA_SE_IT_BOMB_EXPLOSION, &sPos, 4, &sBoom, &sVolume, &gSfxDefaultReverb);
+        Duck(12);
+    }
 }
 
 // The game's own explosions, a bit deeper and all at once. The bomb that does the damage plays another one.

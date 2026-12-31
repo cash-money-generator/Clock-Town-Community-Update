@@ -423,7 +423,7 @@ static u16 GetWomanCry(CryType type) {
 }
 
 #define CRY_RANGE 1500.0f
-#define CRY_LOUDNESS 0.6f // Compared to a gun
+#define CRY_LOUDNESS 0.72f // Compared to a gun
 
 typedef enum {
     VOICES_NONE, // Or one of their own

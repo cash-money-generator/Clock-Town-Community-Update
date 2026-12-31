@@ -27,6 +27,8 @@ typedef enum {
     GUN_SOUND_TEAR,
     GUN_SOUND_TAP, // Its feet
     GUN_SOUND_CANNON, // Rockets and cannons of the army
+    GUN_SOUND_GUITAR_RIFF,
+    GUN_SOUND_GUITAR_BREAK,
     GUN_SOUND_DATA_MAX,
     GUN_SOUND_GUNNER = GUN_SOUND_DATA_MAX, // The AK of someone else
     GUN_SOUND_ROTOR,
@@ -53,6 +55,7 @@ void GunSound_FadeFlame(void); // Every frame after the flamethrower stops
 // Of someone without a voice in the game. person is any number that belongs to them. Returns false if it can't be played at all.
 s32 GunSound_PlayCry(const u8* data, s32 sampleCount, f32 rate, u32 person, Vec3f* projectedPos, f32 pitch, f32 loudness, f32 pan);
 void GunSound_PlayExplosion(f32 near); // From 0 to 1
+void GunSound_PlaySlam(f32 near, s32 isHard); // Someone hits the ground
 void GunSound_Preload(void); // The big ones, so that the first shot isn't late
 void GunSound_Update(void);
 void GunSound_OnPlayDestroy(void);

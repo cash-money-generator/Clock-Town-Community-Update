@@ -1,5 +1,6 @@
 #include "flesh.h"
 #include "base.h"
+#include "brawl.h"
 #include "corpses.h"
 #include "link.h"
 
@@ -246,6 +247,16 @@ f32 Corpse_GetTwitch(NpcData* data) {
     return data->twitch * Math_SinF(data->twitch * 9.0f);
 }
 
+// The limbs fly off the next time it is drawn, and then the rest goes.
+static void TearApart(Actor* actor, NpcData* data) {
+    if (Dismember_IsEnabled()) {
+        data->severRequest = SEVER_ALL;
+    }
+    data->gibTimer = 3;
+    actor->shape.shadowDraw = NULL;
+    Actor_PlaySfx(actor, NA_SE_EN_CUTBODY);
+}
+
 static void Gib(PlayState* play, Actor* actor, NpcData* data, Vec3f* points) {
     Vec3f middle = points[BODY_POINTS / 2];
     s32 i;
@@ -253,12 +264,10 @@ static void Gib(PlayState* play, Actor* actor, NpcData* data, Vec3f* points) {
     middle.y += 6.0f;
     if (IsBomber(data)) {
         data->isEaten = true;
+        actor->shape.shadowDraw = NULL;
+        Actor_PlaySfx(actor, NA_SE_EN_CUTBODY);
     } else {
-        // The limbs fly off the next time it is drawn, and then the rest goes.
-        if (Dismember_IsEnabled()) {
-            data->severRequest = SEVER_ALL;
-        }
-        data->gibTimer = 3;
+        TearApart(actor, data);
     }
     for (i = 0; i < data->pieceCount; i++) {
         if (data->pieces[i].isHalf) {
@@ -268,7 +277,6 @@ static void Gib(PlayState* play, Actor* actor, NpcData* data, Vec3f* points) {
             }
         }
     }
-    actor->shape.shadowDraw = NULL;
     if (IsBomber(data) || data->canBleed) {
         Blood_SpawnHit(play, &middle);
         Splatter_Spray(&middle, 32, 15.0f, 13.0f, 11.0f);
@@ -276,11 +284,10 @@ static void Gib(PlayState* play, Actor* actor, NpcData* data, Vec3f* points) {
         Splatter_ChunksOf(actor, &middle, 16, 11.0f);
         Splatter_Pool(play, &middle, 45.0f);
     }
-    Actor_PlaySfx(actor, NA_SE_EN_CUTBODY);
 }
 
 // What a bullet did, for the other games. The blood is passed on by itself.
-typedef enum { BODY_SEVER, BODY_PIECE, BODY_HEAD, BODY_THROW } BodyPart;
+typedef enum { BODY_SEVER, BODY_PIECE, BODY_HEAD, BODY_THROW, BODY_SMASH } BodyPart;
 
 static void Tell(PlayState* play, Actor* actor, BodyPart part, s32 which, s32 what, const Vec3f* velocity, u32 seed) {
     u32 words[6];
@@ -318,6 +325,37 @@ void Corpse_TellThrow(Actor* actor) {
     words[4] = Link_Word(actor->speed);
     words[5] = Link_Word(actor->velocity.y);
     Link_Send(LINK_BODY, words, 6);
+}
+
+s32 Corpse_Smash(PlayState* play, Actor* actor) {
+    static const Vec3f sNone = { 0.0f, 0.0f, 0.0f };
+    s32 isPlayer = Vest_GetBody(actor) != NULL;
+    NpcData* data;
+    Vec3f points[BODY_POINTS];
+    u32 words[6];
+
+    if (!isPlayer && (actor->category != ACTORCAT_NPC)) {
+        return false;
+    }
+    data = GetBodyData(actor);
+    if ((data == NULL) || (data->state != NPC_STATE_DYING) || data->isEaten || (data->gibTimer != 0) ||
+        (actor->draw == NULL) || IsBomber(data)) {
+        return false;
+    }
+    GetBodyPoints(play, actor, data, points);
+    Gib(play, actor, data, points);
+    if (isPlayer) {
+        data->linkSeed = Rand_Next() | 0x10000;
+        Tell(play, actor, BODY_SEVER, 0, SEVER_ALL, &sNone, data->linkSeed);
+    } else if (Link_CanSend()) {
+        words[0] = ((u32)BODY_SMASH << 24) | (0xFF << 16);
+        words[1] = Link_GetKey(actor);
+        words[2] = LINK_PACK((s16)actor->world.pos.x, (s16)actor->world.pos.y);
+        words[3] = LINK_PACK((s16)actor->world.pos.z, 0);
+        words[4] = words[5] = 0;
+        Link_Send(LINK_BODY, words, 6);
+    }
+    return true;
 }
 
 static void MovePiece(SeveredPiece* piece, const Vec3f* velocity) {
@@ -424,6 +462,26 @@ void Corpse_OnLink(PlayState* play, u32* words) {
             if (what > 0) {
                 Reactions_SetBounces(actor);
             }
+        }
+        return;
+    }
+    if (part == BODY_SMASH) {
+        if ((owner == 0xFF) && (actor->category == ACTORCAT_NPC) &&
+            ((data->state == NPC_STATE_DOWNED) || (data->state == NPC_STATE_EXECUTED))) {
+            Reactions_DieAs(play, GET_PLAYER(play), actor, DEATH_BLOWN_AWAY);
+        }
+        // Which pieces come off and the blood are told in the usual way.
+        if ((owner == 0xFF) && (actor->category == ACTORCAT_NPC) && (data->state == NPC_STATE_DYING) && !data->isEaten &&
+            (data->gibTimer == 0) && !IsBomber(data)) {
+            actor->world.pos.x = LINK_HIGH(words[2]);
+            actor->world.pos.y = LINK_LOW(words[2]);
+            actor->world.pos.z = LINK_HIGH(words[3]);
+            for (i = 0; i < data->pieceCount; i++) {
+                data->pieces[i].isGone |= data->pieces[i].isHalf;
+            }
+            TearApart(actor, data);
+            data->linkSever = data->severRequest; // It isn't sent back.
+            Brawl_ShowImpact(play, actor, &actor->world.pos, true);
         }
         return;
     }

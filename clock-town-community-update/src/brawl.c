@@ -1,5 +1,6 @@
 #include "base.h"
 #include "brawl.h"
+#include "gun_sound.h"
 #include "guns.h"
 #include "link.h"
 #include "vehicle_body.h"
@@ -158,6 +159,22 @@ static s32 sSlamTime;
 static Actor* sPulled; // By the uppercut that is going on
 
 static Lifted sLifted[MAX_LIFTED];
+
+// Whoever dies from what he does in the air bursts when they hit the ground.
+#define MAX_FALLING 8
+#define FALL_TIME 90
+
+typedef struct {
+    Actor* actor;
+    s16 time;
+    u8 wasUp;
+} Falling;
+
+static Falling sFalling[MAX_FALLING];
+static s32 sFallingPeer = -1; // The same for another player
+static s32 sFallingPeerTime;
+static s32 sComesDown; // After his last kick: updates that are left for him to reach the ground
+static u32 sCraterFrame;
 static Collider* sFlipCylinder; // While it hits
 static s32 sHasFlipped; // Bodies don't notice the flip by themselves.
 static s32 sHasKicked;
@@ -196,6 +213,9 @@ void Brawl_Reset(void) {
     sSlammed = sPulled = NULL;
     sSlamTime = 0;
     sFlipCylinder = NULL;
+    bzero(sFalling, sizeof(sFalling));
+    sFallingPeer = -1;
+    sComesDown = 0;
 }
 
 static s32 IsZoraAttack(Player* player) {
@@ -441,15 +461,31 @@ static s32 IsInList(PlayState* play, Actor* actor, s32 category) {
 
 static void Dust(PlayState* play, Vec3f* pos, s32 count);
 
+void Brawl_ShowImpact(PlayState* play, Actor* actor, Vec3f* pos, s32 isHard) {
+    Vec3f zero = { 0.0f, 0.0f, 0.0f };
+    Vec3f at = *pos;
+    f32 near = CLAMP(1.15f - (Math_Vec3f_DistXYZ(&GET_PLAYER(play)->actor.world.pos, pos) / 900.0f), 0.0f, 1.0f);
+
+    GunSound_PlaySlam(near, isHard);
+    Actor_SpawnFloorDustRing(play, actor, &at, isHard ? 45.0f : 32.0f, isHard ? 14 : 10, isHard ? 10.0f : 7.5f,
+                             isHard ? 480 : 380, isHard ? 85 : 65, true);
+    at.y += 6.0f;
+    EffectSsBlast_SpawnWhiteCustomScale(play, &at, &zero, &zero, isHard ? 90 : 60, isHard ? 170 : 110, 8);
+    Dust(play, &at, isHard ? 8 : 5);
+    if (near > 0.1f) {
+        ModCamera_ShakeAny(play, (s32)((isHard ? 15.0f : 10.0f) * near), (s32)((isHard ? 7.0f : 4.0f) * near),
+                           (s32)((isHard ? 420.0f : 240.0f) * near), isHard ? 18 : 12);
+        Rumble_Request(0.0f, (s32)(255.0f * near), isHard ? 22 : 14, 80);
+    }
+}
+
 // Someone was kicked down, and hits the ground.
 static void Land(PlayState* play, Actor* actor) {
     Vec3f pos = actor->world.pos;
 
     pos.y = actor->floorHeight;
-    Actor_PlaySfx(actor, NA_SE_IT_HAMMER_HIT);
-    Actor_SpawnFloorDustRing(play, actor, &pos, 30.0f, 10, 7.0f, 350, 60, true);
-    Dust(play, &pos, 5);
-    Actor_RequestQuakeAndRumble(actor, play, 7, 9);
+    Actor_PlaySfx(actor, NA_SE_PL_BODY_HIT);
+    Brawl_ShowImpact(play, actor, &pos, false);
     if ((actor->category == ACTORCAT_NPC) && GetNpcData(actor)->canBleed) {
         pos.y += 8.0f;
         Blood_SpawnHit(play, &pos);
@@ -561,6 +597,47 @@ static void Lift(Actor* actor, s32 isDown) {
     }
 }
 
+static s32 GetPeer(Actor* actor) {
+    s32 i;
+
+    for (i = 0; i < LINK_PEERS; i++) {
+        if ((Player*)actor == Link_GetFriend(i)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// From now on it counts when they hit the ground.
+static void FollowDown(Actor* actor, s32 isUp) {
+    Falling* falling = NULL;
+    s32 i;
+
+    if (Link_IsFriend(actor)) {
+        sFallingPeer = GetPeer(actor);
+        sFallingPeerTime = FALL_TIME;
+        return;
+    }
+    if (actor->category != ACTORCAT_NPC) {
+        return;
+    }
+    for (i = 0; i < MAX_FALLING; i++) {
+        if (sFalling[i].actor == actor) {
+            falling = &sFalling[i];
+            break;
+        }
+        if ((falling == NULL) && (sFalling[i].actor == NULL)) {
+            falling = &sFalling[i];
+        }
+    }
+    if (falling == NULL) {
+        return;
+    }
+    falling->wasUp = isUp || ((falling->actor == actor) && falling->wasUp);
+    falling->actor = actor;
+    falling->time = FALL_TIME;
+}
+
 static void OnHit(PlayState* play, Player* player, Actor* actor, ColliderElement* elem, BlowType type) {
     const Blow* blow = &sBlows[type];
     Hit* hit = FindHit(actor);
@@ -605,8 +682,15 @@ static void OnHit(PlayState* play, Player* player, Actor* actor, ColliderElement
     } else if (type == BLOW_SLAM) {
         player->actor.velocity.y = MIN(player->actor.velocity.y, -7.0f); // And down
         sJuggledPeer = -1;
+        if (sJuggled == actor) {
+            sJuggled = NULL;
+        }
         sSlammed = actor;
         sSlamTime = SLAM_TIME;
+        sComesDown = 40;
+    }
+    if ((type == BLOW_UPPERCUT) || (type == BLOW_SPIN) || (type == BLOW_FLIP) || (type == BLOW_SLAM)) {
+        FollowDown(actor, type == BLOW_SLAM);
     }
     if ((type == BLOW_UPPERCUT) || (type == BLOW_SPIN) || (type == BLOW_FLIP)) {
         if (type == BLOW_UPPERCUT) {
@@ -1125,9 +1209,11 @@ static void ThrowBody(PlayState* play, Player* player, Actor* actor, BlowType ty
         Reactions_SetBounces(actor);
         sSlammed = actor;
         sSlamTime = SLAM_TIME;
+        sComesDown = 40;
     } else if (lifted != NULL) {
         lifted->actor = NULL;
     }
+    FollowDown(actor, type == BLOW_SLAM);
     Corpse_TellThrow(actor);
 }
 
@@ -1216,6 +1302,7 @@ static void UpdateSpin(PlayState* play, Player* player) {
             CarryBody(play, player, actor, sSpinYaw, 0.0f, 10.0f, sSpinSpeed, 5.0f);
             if (sSpin == 3) {
                 HitBody(play, player, actor, BLOW_SPIN);
+                FollowDown(actor, false);
                 Corpse_TellThrow(actor);
             }
         } else {
@@ -1279,8 +1366,106 @@ static void UpdateLifted(PlayState* play, Player* player) {
             lifted->actor = NULL; // The push does the rest.
         } else if (lifted->isDown && (actor->freezeTimer <= 1) &&
                    ((actor->bgCheckFlags & BGCHECKFLAG_GROUND) || (actor->world.pos.y <= (actor->floorHeight + 3.0f)))) {
-            Land(play, actor);
-            lifted->actor = NULL;
+            lifted->actor = NULL; // See UpdateFalling
+        }
+    }
+}
+
+static void Burst(PlayState* play, Actor* actor) {
+    Vec3f pos = actor->world.pos;
+    s32 i;
+
+    if (actor->floorHeight > BGCHECK_Y_MIN) {
+        pos.y = actor->floorHeight;
+    }
+    if (!Corpse_Smash(play, actor)) {
+        return;
+    }
+    if (sCraterFrame != play->gameplayFrames) { // One is enough for a whole group.
+        sCraterFrame = play->gameplayFrames;
+        Destruction_Slam(play, &pos, 50.0f);
+    }
+    Brawl_ShowImpact(play, actor, &pos, true);
+    Blood_SplashPlayer(play, &pos, 170.0f, 6, 1.2f);
+    FreezeFrames_OnImpact(play, actor);
+
+    // There is nothing left to go on with.
+    if (sSlammed == actor) {
+        sSlammed = NULL;
+        sSlamTime = 0;
+    }
+    if (sJuggled == actor) {
+        sJuggled = NULL;
+    }
+    if (sPulled == actor) {
+        sPulled = NULL;
+    }
+    for (i = 0; i < MAX_LIFTED; i++) {
+        if (sLifted[i].actor == actor) {
+            sLifted[i].actor = NULL;
+        }
+    }
+}
+
+static void UpdateFalling(PlayState* play, Player* player) {
+    s32 i;
+
+    for (i = 0; i < MAX_FALLING; i++) {
+        Falling* falling = &sFalling[i];
+        Actor* actor = falling->actor;
+        Lifted* lifted;
+        f32 up;
+        s32 hasLanded;
+
+        if (actor == NULL) {
+            continue;
+        }
+        if (!IsInList(play, actor, ACTORCAT_NPC) || (actor->update == NULL) || (--falling->time <= 0)) {
+            falling->actor = NULL;
+            continue;
+        }
+        lifted = FindLifted(actor);
+        if ((actor->freezeTimer > 1) || (actor == sPulled) || ((lifted != NULL) && !lifted->isDown) ||
+            ((actor == sJuggled) && (sSpin > 0))) {
+            continue; // Not on the way down yet
+        }
+        up = actor->world.pos.y - actor->floorHeight;
+        hasLanded = IsBody(actor) && GetNpcData(actor)->hasLanded;
+        if (!hasLanded && !(IsBody(actor) && GetNpcData(actor)->isRagdoll)) { // A limp one seems to be on the ground too early.
+            hasLanded = (up <= 3.0f) || ((actor->bgCheckFlags & BGCHECKFLAG_GROUND) && (up < 12.0f));
+        }
+        if (!hasLanded) {
+            falling->wasUp |= up > 8.0f;
+        } else if (falling->wasUp) {
+            falling->actor = NULL;
+            if (IsBody(actor)) {
+                Burst(play, actor);
+            }
+        }
+    }
+
+    // What happens to another player is only known once his own game says that he is dead.
+    if (sFallingPeer >= 0) {
+        Player* friend = Link_GetFriend(sFallingPeer);
+
+        if ((friend == NULL) || (--sFallingPeerTime <= 0)) {
+            sFallingPeer = -1;
+        } else if (Vest_GetBody(&friend->actor) != NULL) {
+            Burst(play, &friend->actor);
+            sFallingPeer = -1;
+        }
+    }
+
+    if (sComesDown > 0) {
+        sComesDown--;
+        if (player->transformation != PLAYER_FORM_ZORA) {
+            sComesDown = 0;
+        } else if ((player->actor.bgCheckFlags & BGCHECKFLAG_GROUND) && (player->actor.freezeTimer <= 1)) {
+            sComesDown = 0;
+            Actor_PlaySfx(&player->actor, NA_SE_IT_HAMMER_HIT);
+            Actor_SpawnFloorDustRing(play, &player->actor, &player->actor.world.pos, 26.0f, 9, 6.0f, 300, 50, true);
+            ModCamera_ShakeAny(play, 8, 4, 200, 10);
+            Rumble_Request(0.0f, 220, 12, 80);
         }
     }
 }
@@ -1311,6 +1496,7 @@ void Brawl_PreUpdate(PlayState* play) {
     }
     UpdatePushes(play);
     UpdateLifted(play, player);
+    UpdateFalling(play, player);
     FollowStick(play);
     for (i = 0; i < MAX_HITS; i++) {
         if (sHits[i].wait > 0) {

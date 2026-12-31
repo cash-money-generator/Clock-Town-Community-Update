@@ -78,3 +78,28 @@ void FreezeFrames_OnBigHit(PlayState* play, Actor* actor, s32 frames) {
         Enemy_StartFinishingBlow(play, actor);
     }
 }
+
+// A short one, however long the others are
+void FreezeFrames_OnImpact(PlayState* play, Actor* actor) {
+    if (Link_IsReplaying() || (GET_SETTING(u32, "freeze_frames") == FREEZE_OFF)) {
+        return;
+    }
+    SetFreezeLength(GAME_FREEZE_FRAMES);
+    if (play->actorCtx.freezeFlashTimer == 0) {
+        Enemy_StartFinishingBlow(play, actor);
+    }
+    play->actorCtx.freezeFlashTimer = GAME_FREEZE_FRAMES; // At once
+}
+
+// Exactly this long and at once, without a sound, for several hits right after each other. Returns false if the player doesn't
+// want that.
+s32 FreezeFrames_OnStrike(PlayState* play, Actor* actor, s32 frames) {
+    u32 setting = GET_SETTING(u32, "freeze_frames");
+
+    if (Link_IsReplaying() || (setting == FREEZE_OFF) || ((setting == FREEZE_GUARDS) && !Guard_IsGuard(actor))) {
+        return false;
+    }
+    SetFreezeLength(CLAMP(frames, 1, 10));
+    play->actorCtx.freezeFlashTimer = GAME_FREEZE_FRAMES;
+    return true;
+}

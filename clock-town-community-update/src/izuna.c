@@ -1,8 +1,12 @@
 #include "base.h"
-#include "vehicle_body.h"
+#include "brawl.h"
+#include "corpses.h"
+#include "gun_sound.h"
+#include "zora_moves.h"
+#include "zora_show.h"
 
 // What a Zora does with someone who is down on their knees: kicked up high, caught in the air, turned over, and then
-// both come down head first while they spin around.
+// both come down head first while they spin around. Or one of the others: a roundhouse kick, or what is in zora_moves.h.
 //
 // Like during an execution, the player's own update function is paused, and so is the victim's.
 
@@ -36,17 +40,9 @@ enum {
     ROUND_END = 15,
 };
 
-// The ones with the blades on his arms. He crosses them, is suddenly on the other side, and only then they fall apart.
-enum {
-    FINS_DASH = 7,
-    FINS_CROSS_DASH = 11, // Back again, for the ones that go twice
-    FINS_BLINKS = 6,      // The first of those that go everywhere, and then every other frame
-    FINS_LAST_BLINK = 14,
-};
+typedef enum { STYLE_DROP, STYLE_ROUNDHOUSE, STYLE_MOVES, STYLE_MAX = STYLE_MOVES + MOVE_MAX } Style;
 
-typedef enum { STYLE_DROP, STYLE_ROUNDHOUSE, STYLE_PASS, STYLE_CROSS, STYLE_BLINKS, STYLE_MAX } Style;
-
-#define IS_FINS(style) ((style) >= STYLE_PASS)
+#define IS_MOVE(style) ((style) >= STYLE_MOVES)
 
 #define STAND_DISTANCE 30.0f
 #define STRIKE_DISTANCE 100.0f
@@ -82,16 +78,23 @@ static struct {
     Vec3f landPos;
     Vec3f middle;
     BodyTurn turn;
-    s32 cutFrame; // When they fall apart
-    f32 reach;    // How far away he starts and ends
-    f32 low;      // 0 to 1, how much he crouches with his arms crossed
-    f32 wide;     // The same with both arms stretched out
+    Move move;
+    s32 nextHit;
+    f32 skyHeight;
+    Vec3s joints[JOINT_TORSO + 1];
+    MovePose pose;
+    Vec3f bodyPos; // Of the victim's feet
+    Vec3f bodyUp;
+    Vec3f blades[2];
+    s32 hasTrail;
+    f32 speed;
     Vec3f at;
     Vec3f eye;
 } sDrop;
 
 static Vec3s sSavedJoints[6];
 static s32 sIsPosed;
+static s32 sHasSpeed;
 
 static f32 Ease(f32 x) {
     x = CLAMP(x, 0.0f, 1.0f);
@@ -457,121 +460,9 @@ static Vec3f GetSpot(s16 angle, f32 dist) {
     return pos;
 }
 
-static void SlashAt(const Vec3f* from, f32 fromUp, const Vec3f* to, f32 toUp, f32 width) {
-    Vec3f a = *from;
-    Vec3f b = *to;
-
-    a.y += fromUp;
-    b.y += toUp;
-    Army_AddSlash(&a, &b, width);
-}
-
-// So fast that only the light on his blades can be seen
-static void Dash(PlayState* play, Player* player, const Vec3f* to, s16 yaw) {
-    Vec3f from = player->actor.world.pos;
-    CollisionPoly* poly;
-    Vec3f pos = *to;
-    f32 floorY;
-
-    pos.y += 25.0f;
-    floorY = BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &pos);
-    pos.y = (fabsf(floorY - sDrop.floorPos.y) < 25.0f) ? floorY : sDrop.floorPos.y;
-    player->actor.world.pos = sDrop.landPos = pos;
-    player->actor.shape.rot.y = player->actor.world.rot.y = player->yaw = yaw;
-    SlashAt(&from, 30.0f, &pos, 30.0f, 2.2f);
-    SlashAt(&from, 20.0f, &pos, 18.0f, 0.8f);
-    SlashAt(&from, 41.0f, &pos, 39.0f, 0.8f);
-    func_800BBFB0(play, &from, 14.0f, 3, 140, 50, true);
-    Actor_PlaySfx(&player->actor, NA_SE_IT_SWORD_SWING_HARD);
-}
-
-static void CutApart(PlayState* play, Player* player) {
-    Actor* victim = sDrop.victim;
-    NpcData* data = GetNpcData(victim);
-    f32 height = sDrop.bodyHeight * (1.0f - (KNEEL_DEPTH * data->kneel));
-    s16 side = player->actor.shape.rot.y + 0x4000;
-    Vec3f left = victim->world.pos;
-    Vec3f right = victim->world.pos;
-    Vec3f middle = victim->world.pos;
-
-    left.x -= Math_SinS(side) * 42.0f;
-    left.z -= Math_CosS(side) * 42.0f;
-    right.x += Math_SinS(side) * 42.0f;
-    right.z += Math_CosS(side) * 42.0f;
-    middle.y += height * 0.6f;
-    if (sDrop.style == STYLE_PASS) {
-        SlashAt(&left, height * 0.7f, &right, height * 0.45f, 2.6f);
-    } else {
-        SlashAt(&left, height * 1.1f, &right, height * 0.1f, 2.6f);
-        SlashAt(&left, height * 0.1f, &right, height * 1.1f, 2.6f);
-        if (sDrop.style == STYLE_BLINKS) {
-            SlashAt(&left, height * 0.6f, &right, height * 0.6f, 2.6f);
-        }
-    }
-    Actor_PlaySfx(victim, NA_SE_IT_SWORD_STRIKE_HARD);
-    Actor_PlaySfx(victim, NA_SE_EN_CUTBODY);
-    Actor_RequestQuakeAndRumble(&player->actor, play, 6, 8);
-    if (data->canBleed) {
-        Blood_SpawnHit(play, &middle);
-        Splatter_Spray(&middle, 60, 12.0f, 8.0f, 12.0f);
-        Splatter_Pool(play, &sDrop.floorPos, 30.0f);
-    }
-    sDrop.isReleased = true;
-    Reactions_DieAs(play, player, victim, DEATH_FALL_BACK);
-    if (Dismember_IsEnabled()) {
-        data->severRequest = (sDrop.style == STYLE_PASS) ? SEVER_HALF : SEVER_ALL;
-    }
-}
-
-static void UpdateFins(PlayState* play, Player* player) {
-    // Seen from the victim: where he appears, one after the other
-    static const s16 sAngles[] = { 0x5400, -0x5C00, 0x1800, -0x2400, (s16)0x8000 };
-    static const f32 sParts[] = { 0.6f, 0.75f, 0.6f, 0.8f, 1.0f };
-    s32 frame = sDrop.frame;
-    s32 lastDash = (sDrop.style == STYLE_PASS)    ? FINS_DASH
-                   : (sDrop.style == STYLE_CROSS) ? FINS_CROSS_DASH
-                                                  : FINS_LAST_BLINK;
-    Vec3f to;
-
-    if (frame < 4) {
-        player->actor.world.pos = Between(&sDrop.fromPos, &sDrop.standPos, Part(0, 3));
-    }
-    if (sDrop.style == STYLE_BLINKS) {
-        s32 blink = (frame - FINS_BLINKS) / 2;
-
-        if ((frame >= FINS_BLINKS) && (frame <= FINS_LAST_BLINK) && (((frame - FINS_BLINKS) % 2) == 0)) {
-            to = GetSpot(sAngles[blink], sDrop.reach * sParts[blink]);
-            // Towards the victim, except for the last time
-            Dash(play, player, &to, (blink == 4) ? sDrop.yaw : (s16)(sDrop.yaw + sAngles[blink]));
-        }
-    } else if (sDrop.style == STYLE_CROSS) {
-        if (frame == FINS_DASH) {
-            to = GetSpot(0x8000 - 0x1400, sDrop.reach);
-            Dash(play, player, &to, sDrop.yaw - 0x1400);
-        } else if (frame == (FINS_DASH + 1)) {
-            player->actor.shape.rot.y = player->yaw = sDrop.yaw - 0x1400 + 0x7000;
-        } else if (frame == FINS_CROSS_DASH) {
-            to = GetSpot(0x1400, sDrop.reach);
-            Dash(play, player, &to, sDrop.yaw + 0x8000 + 0x1400);
-        }
-    } else if (frame == FINS_DASH) {
-        to = GetSpot(0x8000, sDrop.reach);
-        Dash(play, player, &to, sDrop.yaw);
-    }
-    if (frame == lastDash) {
-        PlayVoice(player, NA_SE_VO_LI_SWORD_L);
-    }
-    if (frame == sDrop.cutFrame) {
-        CutApart(play, player);
-    }
-    sDrop.low = Part(0, 4) * ((frame < lastDash) ? 1.0f : 0.0f);
-    sDrop.wide = (frame < lastDash) ? 0.0f : (1.0f - Part(sDrop.cutFrame + 1, sDrop.cutFrame + 6));
-    Actor_SetFocus(&player->actor, 40.0f);
-}
-
 // From the side, without following him
 static void UpdateStillCamera(PlayState* play) {
-    f32 dist = (sDrop.style == STYLE_ROUNDHOUSE) ? 125.0f : 175.0f;
+    f32 dist = 125.0f;
     s16 yaw = sDrop.yaw + (sDrop.cameraSide * 0x3400);
     Vec3f at = sDrop.floorPos;
     Vec3f eye;
@@ -592,87 +483,469 @@ static void UpdateStillCamera(PlayState* play) {
     ModCamera_Set(play, &sDrop.at, &sDrop.eye, 50.0f);
 }
 
-// Deep down with his arms crossed in front of him, or both stretched out behind the ones he just went through
-static void PoseFins(Vec3s* joints) {
-    static const Frame sWorld = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
-    const FormShape* shape = &sShapes[PLAYER_FORM_ZORA];
-    f32 part = MAX(sDrop.low, sDrop.wide);
-    s32 isWide = sDrop.wide > 0.0f;
-    f32 lean = isWide ? 0.45f : 0.75f;
-    Vec3f hip = { 0.0f, 21.0f, -3.0f };
-    Vec3s posed;
-    Frame waist;
-    Frame upper;
-    Frame first;
-    Frame second;
-    Vec3f root;
+// ---- The ones of zora_moves.h ----
+
+// Where he films from: degrees to the left of straight ahead, how far away, and how high it looks at
+static const f32 sMoveCameras[MOVE_MAX][3] = {
+    { 78.0f, 232.0f, 44.0f }, { 100.0f, 211.0f, 42.0f }, { 105.0f, 176.0f, 34.0f },
+    { 75.0f, 202.0f, 42.0f }, { -62.0f, 163.0f, 38.0f }, { 62.0f, 159.0f, 40.0f },
+};
+#define MODEL_HEIGHT 64.0f // Of whoever the poses were made for
+#define SKY_HEIGHT 250.0f
+
+static Vec3f TurnToWorld(const Vec3f* v) {
+    f32 sin = Math_SinS(sDrop.yaw);
+    f32 cos = Math_CosS(sDrop.yaw);
+    Vec3f result;
+
+    result.x = (v->x * cos) + (v->z * sin);
+    result.y = v->y;
+    result.z = (v->z * cos) - (v->x * sin);
+    return result;
+}
+
+static Vec3f FromFloor(const Vec3f* v) {
+    Vec3f result = TurnToWorld(v);
+
+    AddScaled(&result, &sDrop.floorPos, 1.0f);
+    return result;
+}
+
+static void FrameToRot(const Frame* frame, s16 extra, Vec3s* rot) {
+    Vec3f x = TurnToWorld(&frame->x);
+    Vec3f y = TurnToWorld(&frame->y);
+    Vec3f z = TurnToWorld(&frame->z);
+    MtxF turned;
+    MtxF mtx;
+
+    bzero(&mtx, sizeof(mtx));
+    mtx.xx = x.x;
+    mtx.yx = x.y;
+    mtx.zx = x.z;
+    mtx.xy = y.x;
+    mtx.yy = y.y;
+    mtx.zy = y.z;
+    mtx.xz = z.x;
+    mtx.yz = z.y;
+    mtx.zz = z.z;
+    mtx.ww = 1.0f;
+    Matrix_Push();
+    Matrix_RotateYS(extra, MTXMODE_NEW);
+    Matrix_Mult(&mtx, MTXMODE_APPLY);
+    Matrix_Get(&turned);
+    Matrix_MtxFToYXZRot(&turned, rot, false);
+    Matrix_Pop();
+}
+
+static f32 GetFloorBelow(PlayState* play, const Vec3f* pos) {
+    CollisionPoly* poly;
+    Vec3f from = *pos;
+    f32 floorY;
+
+    from.y = sDrop.floorPos.y + 25.0f;
+    floorY = BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &from);
+    return (fabsf(floorY - sDrop.floorPos.y) < 22.0f) ? floorY : sDrop.floorPos.y;
+}
+
+// Both of his hands, a bit further out than they are: the ends of his blades
+static void GetBlades(const MovePose* pose, Vec3f* ends) {
+    Vec3f chest = { 0.0f, 49.0f, 0.0f };
     s32 i;
 
-    if ((sDrop.victim == NULL) || !IS_FINS(sDrop.style) || (part < 0.01f)) {
+    chest = ToWorld(pose, &chest);
+    for (i = 0; i < 2; i++) {
+        Vec3f hand = ToWorld(pose, &pose->hands[i]);
+        Vec3f end = chest;
+
+        AddScaled(&end, &hand, 1.25f);
+        AddScaled(&end, &chest, -1.25f);
+        ends[i] = FromFloor(&end);
+    }
+}
+
+// The light that the blades leave behind while he spins
+static void TrailBlades(PlayState* play, const MoveKey* now) {
+    MovePose pose;
+    Vec3s joints[ARRAY_COUNT(sDrop.joints)];
+    Vec3f ends[2];
+    MoveKey key;
+    s32 i;
+    s32 k;
+
+    for (k = 0; k < 2; k++) {
+        if (k == 0) {
+            MixKeys((const f32*)sMoves[sDrop.move].keys, KEY_VALUES(MoveKey), sDrop.frame - 0.5f, (f32*)&key);
+        } else {
+            key = *now;
+        }
+        Lib_MemCpy(joints, sDrop.joints, sizeof(joints));
+        PoseMove(&key, joints, &pose);
+        GetBlades(&pose, ends);
+        for (i = 0; i < 2; i++) {
+            if (sDrop.hasTrail) {
+                Army_AddSlash(&sDrop.blades[i], &ends[i], 2.4f);
+            }
+            sDrop.blades[i] = ends[i];
+        }
+        sDrop.hasTrail = true;
+    }
+}
+
+static Vec3f GetVictimPoint(f32 up) {
+    Vec3f pos = sDrop.bodyPos;
+
+    AddScaled(&pos, &sDrop.bodyUp, up);
+    return pos;
+}
+
+// One of the cuts on the way
+static void Strike(PlayState* play, Player* player, const HitKey* hit) {
+    static const Vec3f sZero;
+    Actor* victim = sDrop.victim;
+    Vec3f at = GetVictimPoint(0.0f);
+    Vec3f from;
+    Vec3f to;
+    s16 side = sDrop.yaw + 0x4000;
+    f32 tilt = Rand_CenteredFloat(26.0f);
+
+    at.y = sDrop.floorPos.y + (hit->height * (sDrop.bodyHeight / MODEL_HEIGHT));
+    if (sDrop.move == MOVE_SKY_KICK) {
+        // The kick that sends them up
+        EffectSsHitmark_SpawnCustomScale(play, 0, 300, &at);
+        Actor_PlaySfx(victim, NA_SE_IT_HAMMER_HIT);
+        ModCamera_Shake(play, 6, 3, 200, 10);
+    } else {
+        from = at;
+        to = at;
+        from.x -= Math_SinS(side) * 40.0f;
+        from.y -= tilt;
+        from.z -= Math_CosS(side) * 40.0f;
+        to.x += Math_SinS(side) * 40.0f;
+        to.y += tilt;
+        to.z += Math_CosS(side) * 40.0f;
+        Army_AddSlash(&from, &to, 2.6f);
+        EffectSsBlast_SpawnWhiteCustomScale(play, &at, (Vec3f*)&sZero, (Vec3f*)&sZero, 25, 60, 5);
+        Actor_PlaySfx(victim, NA_SE_IT_SWORD_STRIKE_HARD);
+        Actor_PlaySfx(victim, NA_SE_EN_CUTBODY);
+        ModCamera_Shake(play, 4, 2, 120, 6);
+    }
+    if (sDrop.nextHit == 0) {
+        Reactions_CryHurt(victim);
+    }
+    Rumble_Request(0.0f, 180, 8, 100);
+    if (GetNpcData(victim)->canBleed) {
+        Blood_SpawnHit(play, &at);
+        Splatter_Spray(&at, 22, 9.0f, 6.0f, 9.0f);
+        Bloody_Splash(&at, 2, 0.9f);
+    }
+    if (!FreezeFrames_OnStrike(play, victim, (s32)hit->freeze)) {
+        sDrop.hitStop = 1;
+    }
+}
+
+// The last one: nothing stays together.
+static void Destroy(PlayState* play, Player* player, const HitKey* hit) {
+    static const Vec3f sZero;
+    Actor* victim = sDrop.victim;
+    NpcData* data = GetNpcData(victim);
+    Vec3f middle = GetVictimPoint(sDrop.bodyHeight * 0.5f);
+    Vec3f ground = middle;
+    s32 isLow = (sDrop.move == MOVE_DRILL) || (sDrop.move == MOVE_SUPLEX) || (sDrop.move == MOVE_GUITAR);
+
+    if (sDrop.move == MOVE_SUPLEX) {
+        ground = GetVictimPoint(sDrop.bodyHeight); // Their head
+        middle = ground;
+        middle.y = sDrop.floorPos.y + 8.0f;
+    }
+    ground.y = GetFloorBelow(play, &ground);
+    if (isLow) {
+        Destruction_Slam(play, &ground, (sDrop.move == MOVE_GUITAR) ? 48.0f : 62.0f);
+        Brawl_ShowImpact(play, &player->actor, &ground, true);
+    } else {
+        GunSound_PlaySlam(0.9f, sDrop.move != MOVE_ELECTRIC);
+        EffectSsBlast_SpawnWhiteCustomScale(play, &middle, (Vec3f*)&sZero, (Vec3f*)&sZero, 60, 150, 7);
+        ModCamera_Shake(play, 11, 6, 380, 18);
+        Rumble_Request(0.0f, 255, 20, 120);
+    }
+    if (sDrop.move == MOVE_ELECTRIC) {
+        Actor_PlaySfx(victim, NA_SE_EV_LIGHTNING_HARD);
+    } else if (sDrop.move == MOVE_SKY_KICK) {
+        EffectSsHitmark_SpawnCustomScale(play, 0, 380, &middle);
+        PlayCrunch(&victim->projectedPos);
+    } else if (sDrop.move <= MOVE_UPPERCUT) {
+        Actor_PlaySfx(victim, NA_SE_IT_SWORD_STRIKE_HARD);
+    }
+    Actor_PlaySfx(victim, NA_SE_IT_HAMMER_HIT);
+    Actor_PlaySfx(victim, NA_SE_EN_CUTBODY);
+    if (data->canBleed) {
+        Blood_SpawnHit(play, &middle);
+        Splatter_Spray(&middle, 60, 14.0f, 9.0f, 11.0f);
+        Splatter_ChunksOf(victim, &middle, 12, 8.0f);
+        Splatter_Pool(play, &ground, 32.0f);
+        Bloody_Splash(&middle, 6, 1.1f);
+    }
+    sDrop.isReleased = true;
+    Dismember_EndGrip();
+    Reactions_DieAs(play, player, victim, DEATH_BLOWN_AWAY);
+    victim->world.rot.y = sDrop.yaw;
+    victim->speed = (sDrop.move == MOVE_SKY_KICK) ? 9.0f : 2.0f;
+    victim->velocity.y = isLow ? 1.0f : 5.0f;
+    if ((sDrop.move == MOVE_DRILL) || (sDrop.move == MOVE_UPPERCUT) || (sDrop.move == MOVE_SKY_KICK)) {
+        if (Dismember_IsEnabled()) {
+            data->severRequest = SEVER_ALL;
+        }
+    } else {
+        Corpse_Smash(play, victim);
+    }
+    if (!FreezeFrames_OnStrike(play, victim, (s32)hit->freeze)) {
+        sDrop.hitStop = 1;
+    }
+    victim->freezeTimer = 2;
+}
+
+static void PlayMoveSounds(PlayState* play, Player* player) {
+    Actor* actor = &player->actor;
+    s32 frame = sDrop.frame;
+    u16 step = NA_SE_PL_WALK_GROUND + player->floorSfxOffset;
+    u16 land = NA_SE_PL_LAND_GROUND + player->floorSfxOffset;
+
+    switch (sDrop.move) {
+        case MOVE_DRILL:
+            if (frame == 4) {
+                Actor_PlaySfx(actor, NA_SE_PL_SKIP);
+                PlayVoice(player, NA_SE_VO_LI_SWORD_N);
+            } else if (frame == 13) {
+                PlayVoice(player, NA_SE_VO_LI_SWORD_L);
+            } else if (frame == 35) {
+                Player_PlaySfx(player, land);
+            }
+            if ((frame >= 12) && (frame < 26) && !(frame & 1)) {
+                Actor_PlaySfx(actor, NA_SE_IT_SWORD_SWING_HARD);
+            }
+            break;
+        case MOVE_UPPERCUT:
+            if (frame == 5) {
+                PlayVoice(player, NA_SE_VO_LI_SWORD_L);
+            } else if (frame == 25) {
+                Player_PlaySfx(player, land);
+            }
+            if ((frame >= 4) && (frame < 19) && !(frame & 1)) {
+                Actor_PlaySfx(actor, NA_SE_IT_SWORD_SWING_HARD);
+            }
+            break;
+        case MOVE_SUPLEX:
+            if ((frame == 3) || (frame == 5) || (frame == 7)) {
+                Player_PlaySfx(player, step);
+            } else if (frame == 8) {
+                Actor_PlaySfx(actor, NA_SE_PL_CATCH_BOOMERANG);
+                Reactions_CryHurt(sDrop.victim);
+            } else if (frame == 11) {
+                PlayVoice(player, NA_SE_VO_LI_SWORD_L);
+                Actor_PlaySfx(actor, NA_SE_IT_SWORD_SWING_HARD);
+            }
+            break;
+        case MOVE_SKY_KICK:
+            if ((frame == 3) || (frame == 23)) {
+                Actor_PlaySfx(actor, NA_SE_IT_ZORA_KICK_SWING);
+                PlayVoice(player, (frame == 3) ? NA_SE_VO_LI_SWORD_N : NA_SE_VO_LI_SWORD_L);
+            } else if ((frame == 9) || (frame == 12) || (frame == 28)) {
+                Player_PlaySfx(player, step);
+            }
+            break;
+        case MOVE_GUITAR:
+            if (frame == 11) {
+                PlayVoice(player, NA_SE_VO_LI_SWORD_L);
+            } else if ((frame == 14) || (frame == 31)) {
+                Actor_PlaySfx(actor, NA_SE_IT_SWORD_SWING_HARD);
+            }
+            break;
+        case MOVE_ELECTRIC:
+            if (frame == 4) {
+                Actor_PlaySfx(actor, NA_SE_PL_CATCH_BOOMERANG);
+            }
+            if ((frame == 4) || (frame == 12) || (frame == 19)) {
+                Reactions_CryHurt(sDrop.victim);
+            }
+            if ((frame > 9) && (frame <= 25)) {
+                Actor_PlaySfx(actor, NA_SE_PL_ZORA_SPARK_BARRIER - SFX_FLAG);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+// What he has in his hands
+static void ShowMove(PlayState* play, Player* player) {
+    f32 t = sDrop.frame;
+    ZoraShow show;
+
+    bzero(&show, sizeof(show));
+    show.fins = sDrop.pose.fins;
+    if ((sDrop.move == MOVE_GUITAR) && (sDrop.frame >= 1) && (sDrop.frame < 32)) {
+        Vec3f pos;
+        Frame turn;
+
+        PoseGuitar(t, &sDrop.pose, &pos, &turn);
+        show.guitar = sDrop.isReleased ? GUITAR_BROKEN : GUITAR_WHOLE;
+        show.grown = CLAMP((t - 0.5f) / 1.5f, 0.0f, 1.0f);
+        AddScaled(&pos, &sDrop.pose.pos, -1.0f);
+        show.guitarPos = TurnToWorld(&pos);
+        show.guitarX = TurnToWorld(&turn.x);
+        show.guitarZ = TurnToWorld(&turn.z);
+    } else if ((sDrop.move == MOVE_ELECTRIC) && (sDrop.frame > 9) && !sDrop.isReleased) {
+        Vec3f hand = ToWorld(&sDrop.pose, &sDrop.pose.hands[1]);
+
+        show.power = CLAMP((t - 9.0f) / 16.0f, 0.05f, 1.0f);
+        AddScaled(&hand, &sDrop.pose.pos, -1.0f);
+        show.hand = TurnToWorld(&hand);
+        show.middle = GetVictimPoint(sDrop.bodyHeight * 0.5f);
+        AddScaled(&show.middle, &player->actor.world.pos, -1.0f);
+        Actor_SetColorFilter(sDrop.victim, COLORFILTER_COLORFLAG_BLUE, (sDrop.frame & 1) ? 255 : 120,
+                             COLORFILTER_BUFFLAG_OPA, 2);
+        ModCamera_Shake(play, 1 + (s32)(show.power * 2.0f), 1, 40, 2);
+    }
+    ZoraShow_Set(play, &show);
+}
+
+static void UpdateMoveVictim(PlayState* play) {
+    Actor* victim = sDrop.victim;
+    NpcData* data = GetNpcData(victim);
+    BodyKey key;
+    Vec3f pos;
+    Vec3f last = sDrop.bodyPos;
+    Vec3f hang = { 0.0f, -1.0f, 0.0f };
+    Vec3f move;
+    Frame turn;
+    f32 speed;
+
+    MixKeys((const f32*)sMoves[sDrop.move].body, KEY_VALUES(BodyKey), sDrop.frame, (f32*)&key);
+    if (sDrop.move == MOVE_SKY_KICK) {
+        key.up *= (sDrop.frame < 24) ? (sDrop.skyHeight / SKY_HEIGHT) : 1.0f;
+        // His foot comes by at the height of someone grown up.
+        key.up += (MODEL_HEIGHT - sDrop.bodyHeight) * 0.5f * Line(14, 25);
+    }
+    PoseVictim(sDrop.move, &key, &sDrop.pose, sDrop.bodyHeight, sDrop.bodyHeight * 0.81f, &pos, &turn);
+    if ((sDrop.move == MOVE_ELECTRIC) && (sDrop.frame > 9)) {
+        f32 shake = (sDrop.frame - 9) * 0.2f;
+
+        pos.x += Rand_CenteredFloat(shake);
+        pos.y += Rand_CenteredFloat(shake * 0.6f);
+        pos.z += Rand_CenteredFloat(shake);
+    }
+    data->tilt = data->sway = 0;
+    data->lift = 0.0f;
+    data->kneel = MIN(key.kneel, sDrop.kneel + (sDrop.frame * 0.2f));
+    sDrop.bodyPos = FromFloor(&pos);
+    sDrop.bodyUp = TurnToWorld(&turn.y);
+    victim->world.pos = sDrop.bodyPos;
+    // From the way they were turned to where he wants them
+    FrameToRot(&turn, (s16)((s16)(sDrop.startYaw - (s16)(sDrop.yaw + 0x8000)) * (1.0f - Part(0, 3))), &victim->shape.rot);
+    victim->shape.yOffset = data->saved.yOffset * turn.y.y;
+    if (victim->scale.y > 0.0001f) {
+        victim->shape.yOffset -= (sDrop.bodyHeight * KNEEL_DEPTH * data->kneel) / victim->scale.y;
+    }
+
+    // Limbs trail behind.
+    if (sDrop.frame > 1) {
+        move = sDrop.bodyPos;
+        AddScaled(&move, &last, -1.0f);
+        speed = Normalize(&move);
+        AddScaled(&hang, &move, -MIN(speed / 11.0f, 1.6f));
+        Normalize(&hang);
+    }
+    Dismember_SetLoose(victim, key.limp, key.struggle, &hang);
+}
+
+static void UpdateMove(PlayState* play, Player* player) {
+    const MoveData* data = &sMoves[sDrop.move];
+    Actor* actor = &player->actor;
+    MoveKey key;
+    Vec3f pos;
+
+    MixKeys((const f32*)data->keys, KEY_VALUES(MoveKey), sDrop.frame, (f32*)&key);
+    Lib_MemCpy(sDrop.joints, player->skelAnime.jointTable, sizeof(sDrop.joints));
+    PoseMove(&key, sDrop.joints, &sDrop.pose);
+    pos = FromFloor(&sDrop.pose.pos);
+    if (key.up < 40.0f) {
+        // The floor isn't always flat.
+        pos.y += (GetFloorBelow(play, &pos) - sDrop.floorPos.y) * (1.0f - (MAX(key.up, 0.0f) / 40.0f));
+    }
+    if (sDrop.frame <= 1) {
+        sDrop.startPos = sDrop.fromPos;
+        AddScaled(&sDrop.startPos, &pos, -1.0f);
+    }
+    AddScaled(&pos, &sDrop.startPos, 1.0f - Part(0, 3));
+    actor->world.pos = pos;
+    FrameToRot(&sDrop.pose.turn, 0, &actor->shape.rot);
+    actor->world.rot.y = player->yaw = sDrop.yaw;
+    sDrop.middle = TurnToWorld(&sDrop.pose.turn.y);
+    AddScaled(&sDrop.middle, &sDrop.middle, MIDDLE - 1.0f);
+    AddScaled(&sDrop.middle, &pos, 1.0f);
+
+    if (!sDrop.isReleased) {
+        UpdateMoveVictim(play);
+    }
+    if (((sDrop.move == MOVE_DRILL) && (sDrop.frame > 12) && (sDrop.frame < 26)) ||
+        ((sDrop.move == MOVE_UPPERCUT) && (sDrop.frame > 4) && (sDrop.frame < 19))) {
+        TrailBlades(play, &key);
+    }
+    PlayMoveSounds(play, player);
+    if ((sDrop.nextHit < data->hitCount) && (sDrop.frame >= data->hits[sDrop.nextHit].t)) {
+        const HitKey* hit = &data->hits[sDrop.nextHit];
+
+        if (hit->power >= 1.0f) {
+            Destroy(play, player, hit);
+        } else {
+            Strike(play, player, hit);
+        }
+        sDrop.nextHit++;
+    }
+    ShowMove(play, player);
+    Actor_SetFocus(actor, 40.0f);
+}
+
+static void UpdateMoveCamera(PlayState* play) {
+    const f32* camera = sMoveCameras[sDrop.move];
+    s16 yaw = sDrop.yaw + (s16)(s32)(camera[0] * sDrop.cameraSide * (32768.0f / 180.0f));
+    f32 up = sDrop.middle.y - sDrop.floorPos.y;
+    Vec3f at = sDrop.middle;
+    Vec3f eye;
+
+    // Halfway between the two
+    at.x = sDrop.floorPos.x + ((at.x - sDrop.floorPos.x) * 0.5f);
+    at.y = sDrop.floorPos.y + camera[2] + (MAX(up - 34.0f, 0.0f) * 0.8f);
+    at.z = sDrop.floorPos.z + ((at.z - sDrop.floorPos.z) * 0.5f);
+    eye = at;
+    eye.x += Math_SinS(yaw) * camera[1];
+    eye.y += camera[1] * 0.13f;
+    eye.z += Math_CosS(yaw) * camera[1];
+    if (sDrop.frame <= 1) {
+        Camera* main = Play_GetCamera(play, CAM_ID_MAIN);
+
+        sDrop.at = main->at;
+        sDrop.eye = main->eye;
+    }
+    sDrop.at = Between(&sDrop.at, &at, 0.45f);
+    sDrop.eye = Between(&sDrop.eye, &eye, 0.45f);
+    ModCamera_Set(play, &sDrop.at, &sDrop.eye, 42.0f);
+}
+
+static void BlendMove(Vec3s* joints) {
+    s32 length = (s32)sMoves[sDrop.move].length;
+    f32 part = Part(0, 2) * (1.0f - Part(length - 3, length));
+    s32 i;
+
+    if (sDrop.frame < 1) {
         return;
     }
-    waist.x.x = 0.0f;
-    waist.x.y = -Math_CosF(lean * 0.4f);
-    waist.x.z = -Math_SinF(lean * 0.4f);
-    waist.z = sWorld.x;
-    waist.y = Cross(&waist.z, &waist.x);
-    upper.x.x = 0.0f;
-    upper.x.y = Math_CosF(lean);
-    upper.x.z = Math_SinF(lean);
-    upper.z = sWorld.x;
-    upper.y = Cross(&upper.z, &upper.x);
-    root = Offset(&hip, &waist, -(shape->lower + shape->thigh.x), -shape->thigh.y, 0.0f);
-
-    joints[JOINT_ROOT_POS].x += (s16)(((root.x * 100.0f / shape->rootScale) - joints[JOINT_ROOT_POS].x) * part);
-    joints[JOINT_ROOT_POS].y += (s16)(((root.y * 100.0f / shape->rootScale) - joints[JOINT_ROOT_POS].y) * part);
-    joints[JOINT_ROOT_POS].z += (s16)(((root.z * 100.0f / shape->rootScale) - joints[JOINT_ROOT_POS].z) * part);
-    posed.x = posed.y = posed.z = 0;
-    BlendJoint(&joints[JOINT_ROOT], &posed, part);
-    BlendJoint(&joints[JOINT_LOWER], &posed, part);
-    SetJoint(&posed, &sWorld, &waist);
-    BlendJoint(&joints[JOINT_WAIST], &posed, part);
-    SetJoint(&posed, &sWorld, &upper);
-    BlendJoint(&joints[JOINT_UPPER], &posed, part);
-
-    for (i = -1; i <= 1; i += 2) {
-        f32 side = i;
-        s32 arm = (i > 0) ? JOINT_LEFT_SHOULDER : JOINT_RIGHT_SHOULDER;
-        s32 leg = (i > 0) ? JOINT_LEFT_THIGH : JOINT_RIGHT_THIGH;
-        Vec3f from = Offset(&root, &upper, shape->shoulder.x, shape->shoulder.y, shape->shoulder.z * side);
-        Vec3f to = from;
-        Vec3f pole = { 0.0f, -0.6f, 0.4f };
-
-        if (isWide) {
-            to.x += side * 21.0f;
-            to.y += (side * 7.0f) - 2.0f;
-            to.z -= side * 7.0f;
-            pole.z = -0.5f;
-        } else {
-            // Each hand in front of the other shoulder
-            to.x = side * -7.0f;
-            to.y -= 3.0f + side;
-            to.z += 12.0f + (side * 1.5f);
-            pole.x = side * 0.9f;
+    joints[JOINT_ROOT_POS].x += (s16)((sDrop.joints[JOINT_ROOT_POS].x - joints[JOINT_ROOT_POS].x) * part);
+    joints[JOINT_ROOT_POS].y += (s16)((sDrop.joints[JOINT_ROOT_POS].y - joints[JOINT_ROOT_POS].y) * part);
+    joints[JOINT_ROOT_POS].z += (s16)((sDrop.joints[JOINT_ROOT_POS].z - joints[JOINT_ROOT_POS].z) * part);
+    for (i = JOINT_ROOT; i <= JOINT_RIGHT_HAND; i++) {
+        if ((i != JOINT_HAT) && (i != JOINT_COLLAR)) {
+            BlendJoint(&joints[i], &sDrop.joints[i], part);
         }
-        Bend(&from, &to, shape->upperArm, shape->forearm + shape->hand, &pole, -1.0f, &first, &second);
-        SetJoint(&posed, &upper, &first);
-        BlendJoint(&joints[arm], &posed, part);
-        SetJoint(&posed, &first, &second);
-        BlendJoint(&joints[arm + 1], &posed, part);
-
-        // One foot far in front of the other
-        from = Offset(&root, &waist, shape->lower + shape->thigh.x, shape->thigh.y, shape->thigh.z * side);
-        to.x = side * 7.0f;
-        to.y = shape->sole + ((i > 0) ? 0.0f : 1.5f);
-        to.z = (i > 0) ? 10.0f : -17.0f;
-        pole.x = side * 0.3f;
-        pole.y = 0.3f;
-        pole.z = 1.0f;
-        Bend(&from, &to, shape->thighLength, shape->shinLength, &pole, 1.0f, &first, &second);
-        SetJoint(&posed, &waist, &first);
-        BlendJoint(&joints[leg], &posed, part);
-        SetJoint(&posed, &first, &second);
-        BlendJoint(&joints[leg + 1], &posed, part);
     }
 }
 
@@ -682,12 +955,34 @@ void Izuna_Pose(Vec3s* joints) {
     }
     if (sDrop.style == STYLE_ROUNDHOUSE) {
         PoseRoundhouse(joints);
-    } else {
-        PoseFins(joints);
+    } else if (IS_MOVE(sDrop.style)) {
+        BlendMove(joints);
     }
 }
 
 static void Finish(PlayState* play, Player* player) {
+    if (IS_MOVE(sDrop.style)) {
+        s16 turned = sDrop.pose.turn.z.z < 0.0f ? 0x8000 : 0;
+
+        Dismember_EndGrip();
+        ZoraShow_End(play);
+        if (!sDrop.isReleased) { // Something came in between.
+            NpcData* data = GetNpcData(sDrop.victim);
+
+            player->actor.world.pos = sDrop.standPos;
+            turned = 0;
+            if (sDrop.victim->update != NULL) {
+                sDrop.victim->world.pos = sDrop.floorPos;
+                sDrop.victim->shape.yOffset = data->saved.yOffset;
+                data->baseRot.y = sDrop.yaw + 0x8000;
+                data->kneel = 0.0f;
+            }
+        } else {
+            player->actor.world.pos.y = GetFloorBelow(play, &player->actor.world.pos);
+        }
+        player->actor.shape.rot.x = player->actor.shape.rot.z = 0;
+        player->actor.shape.rot.y = sDrop.yaw + turned;
+    }
     if (sDrop.style != STYLE_DROP) {
         if (!sDrop.isReleased && (sDrop.victim->update != NULL)) {
             Reactions_DieAs(play, player, sDrop.victim, DEATH_FALL_BACK); // Something came in between.
@@ -724,14 +1019,8 @@ static void Impact(PlayState* play, Player* player) {
     head.y += 6.0f;
     Actor_PlaySfx(victim, NA_SE_IT_HAMMER_HIT);
     Actor_PlaySfx(victim, NA_SE_EN_CUTBODY);
-    Actor_RequestQuakeAndRumble(&player->actor, play, 12, 12);
-    ModCamera_Shake(play, 15, 7, 420, 18);
-    if (!Destruction_Slam(play, &sDrop.floorPos, 62.0f)) {
-        Vec3f zero = { 0.0f, 0.0f, 0.0f };
-
-        EffectSsBlast_SpawnWhiteCustomScale(play, &head, &zero, &zero, 80, 150, 8);
-    }
-    Actor_SpawnFloorDustRing(play, &player->actor, &sDrop.floorPos, 40.0f, 12, 8.0f, 420, 80, true);
+    Destruction_Slam(play, &sDrop.floorPos, 62.0f);
+    Brawl_ShowImpact(play, &player->actor, &sDrop.floorPos, true);
     if (data->canBleed) {
         Blood_SpawnHit(play, &head);
         Splatter_Spray(&head, 60, 14.0f, 9.0f, 11.0f);
@@ -739,10 +1028,17 @@ static void Impact(PlayState* play, Player* player) {
         Splatter_Pool(play, &sDrop.floorPos, 32.0f);
         Bloody_Splash(&head, 7, 1.1f);
     }
-    if (Dismember_IsEnabled()) {
-        data->severRequest = SEVER_HEAD;
+    // Nothing is left of them. They stay the way they came down for as long as the world stands still.
+    if (!sDrop.isReleased && (victim->update != NULL)) {
+        sDrop.isReleased = true;
+        Reactions_DieAs(play, player, victim, DEATH_BLOWN_AWAY);
+        victim->speed = 2.0f;
+        victim->velocity.y = 1.0f;
+        Corpse_Smash(play, victim);
+        FreezeFrames_OnImpact(play, victim);
+        victim->freezeTimer = 2;
     }
-    sDrop.hitStop = 3;
+    sDrop.hitStop = 1;
 }
 
 static void UpdateVictim(PlayState* play, NpcData* data) {
@@ -891,15 +1187,17 @@ static void Izuna_PlayerUpdate(Actor* thisx, PlayState* play) {
         sDrop.hitStop--;
         if (sDrop.style == STYLE_DROP) {
             UpdateCamera(play);
+        } else if (IS_MOVE(sDrop.style)) {
+            UpdateMoveCamera(play);
         }
         return;
     }
     sDrop.frame++;
     PlayerAnimation_Update(play, &player->skelAnime);
-    if (IS_FINS(sDrop.style)) {
-        UpdateFins(play, player);
-        UpdateStillCamera(play);
-        if (sDrop.frame >= (sDrop.cutFrame + 9)) {
+    if (IS_MOVE(sDrop.style)) {
+        UpdateMove(play, player);
+        UpdateMoveCamera(play);
+        if (sDrop.frame >= sMoves[sDrop.move].length) {
             Finish(play, player);
         }
         return;
@@ -979,6 +1277,12 @@ void Izuna_BeforePlayerDraw(Player* player) {
     s32 i;
 
     sIsPosed = false;
+    if ((sDrop.victim != NULL) && IS_MOVE(sDrop.style) && !((sDrop.move == MOVE_ELECTRIC) && (sDrop.frame > 2) && (sDrop.frame < 34))) {
+        // That is how the game decides that his hands are fists.
+        sHasSpeed = true;
+        sDrop.speed = player->actor.speed;
+        player->actor.speed = 3.0f;
+    }
     if ((sDrop.victim == NULL) || (joints == NULL) || (sDrop.hold < 0.01f)) {
         return;
     }
@@ -1022,6 +1326,10 @@ void Izuna_BeforePlayerDraw(Player* player) {
 void Izuna_AfterPlayerDraw(Player* player) {
     s32 i;
 
+    if (sHasSpeed) {
+        sHasSpeed = false;
+        player->actor.speed = sDrop.speed;
+    }
     if (sIsPosed) {
         sIsPosed = false;
         for (i = 0; i < ARRAY_COUNT(sSavedJoints); i++) {
@@ -1066,68 +1374,94 @@ static s32 CanLandAt(PlayState* play, f32 dist) {
     return true;
 }
 
-// Whether there is enough room around someone to go through them, and how much
-static s32 FindReach(PlayState* play, Style style) {
-    static const f32 sReaches[] = { 85.0f, 65.0f, 48.0f };
-    s32 i;
-    s32 k;
+// Whether he can stand or land in this direction, seen from the victim. Zero is where he came from.
+static s32 HasRoom(PlayState* play, s16 angle, f32 dist) {
+    Vec3f from = Ahead(&sDrop.floorPos, 0, 0.0f, 25.0f);
+    Vec3f to = GetSpot(angle, dist + 14.0f);
+    CollisionPoly* poly;
+    Vec3f hit;
 
-    for (i = 0; i < ARRAY_COUNT(sReaches); i++) {
-        s32 isFree = true;
+    to.y += 25.0f;
+    if (!IsFree(play, &from, &to, &hit)) {
+        return false;
+    }
+    to = GetSpot(angle, dist);
+    to.y += 25.0f;
+    return fabsf(BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &to) - sDrop.floorPos.y) < 22.0f;
+}
 
-        for (k = 0; (k < 8) && isFree; k++) {
-            Vec3f from = Ahead(&sDrop.floorPos, 0, 0.0f, 25.0f);
-            Vec3f to = GetSpot(k * 0x2000, sReaches[i] + 14.0f);
-            CollisionPoly* poly;
-            Vec3f hit;
+static s32 sLastStyle = -1;
 
-            // Only those that blink go everywhere.
-            if ((style == STYLE_BLINKS) || (k == 0) || (k == 4) || ((style == STYLE_CROSS) && ((k == 1) || (k == 3)))) {
-                to.y += 25.0f;
-                isFree = IsFree(play, &from, &to, &hit);
-                to = GetSpot(k * 0x2000, sReaches[i]);
-                to.y += 25.0f;
-                isFree = isFree && (fabsf(BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &to) - sDrop.floorPos.y) < 25.0f);
+static s32 IsPossible(PlayState* play, s32 style, f32 room) {
+    if (style == STYLE_DROP) {
+        return room >= (LOWEST + 45.0f); // Under a low ceiling there is no room to throw someone up.
+    }
+    if (IS_MOVE(style)) {
+        static const f32 sRooms[MOVE_MAX] = { 185.0f, 150.0f, 80.0f, 160.0f, 95.0f, 95.0f }; // Up to the ceiling
+        // Behind the victim. A suplex also needs the way around them.
+        static const f32 sAhead[MOVE_MAX] = { 44.0f, 0.0f, 55.0f, 0.0f, 0.0f, 0.0f };
+        Move move = style - STYLE_MOVES;
+
+        return (room >= sRooms[move]) && HasRoom(play, 0, 32.0f) &&
+               ((sAhead[move] == 0.0f) || HasRoom(play, 0x8000, sAhead[move])) &&
+               ((move != MOVE_SUPLEX) || HasRoom(play, -0x4000, 27.0f));
+    }
+    return true;
+}
+
+// All of them have the same chance, but never the same one twice in a row, also when there is no room for the others: then the
+// result is STYLE_MAX.
+static Style ChooseStyle(PlayState* play, f32 room) {
+    u32 left = (1 << STYLE_MAX) - 1;
+
+    if (sLastStyle >= 0) {
+        left &= ~(1 << sLastStyle);
+    }
+    while (left != 0) {
+        s32 style = (s32)(Rand_ZeroOne() * (STYLE_MAX - 0.01f));
+
+        if (!(left & (1 << style))) {
+            continue;
+        }
+        if (IsPossible(play, style, room)) {
+            return style;
+        }
+        left &= ~(1 << style);
+    }
+    return STYLE_MAX;
+}
+
+// How much is in the way of the camera of a move when it films from this side: a wall counts more than all people together.
+static s32 GetViewBlock(PlayState* play, Actor* victim, Move move, s32 side) {
+    static const u8 sCategories[] = { ACTORCAT_NPC, ACTORCAT_ENEMY, ACTORCAT_PLAYER, ACTORCAT_BG };
+    s16 yaw = sDrop.yaw + (s16)(s32)(sMoveCameras[move][0] * side * (32768.0f / 180.0f));
+    f32 dist = sMoveCameras[move][1];
+    Vec3f from = Ahead(&sDrop.floorPos, 0, 0.0f, 40.0f);
+    Vec3f to = Ahead(&from, yaw, dist, dist * 0.13f);
+    Vec3f hit;
+    s32 count = IsFree(play, &from, &to, &hit) ? 0 : 100;
+    u32 i;
+
+    for (i = 0; i < ARRAY_COUNT(sCategories); i++) {
+        Actor* actor = play->actorCtx.actorLists[sCategories[i]].first;
+
+        for (; actor != NULL; actor = actor->next) {
+            f32 x = actor->world.pos.x - from.x;
+            f32 z = actor->world.pos.z - from.z;
+            f32 ahead = (x * Math_SinS(yaw)) + (z * Math_CosS(yaw));
+            f32 aside = fabsf((x * Math_CosS(yaw)) - (z * Math_SinS(yaw)));
+
+            if ((actor == victim) || (actor == &GET_PLAYER(play)->actor) || (actor->update == NULL) || (actor->draw == NULL) ||
+                (fabsf(actor->world.pos.y - sDrop.floorPos.y) > 80.0f)) {
+                continue;
+            }
+            // Someone right in front of the camera hides the most.
+            if ((ahead > 30.0f) && (ahead < (dist + 25.0f)) && (aside < 55.0f)) {
+                count += (ahead > (dist * 0.5f)) ? 3 : 1;
             }
         }
-        if (isFree) {
-            sDrop.reach = sReaches[i];
-            return true;
-        }
     }
-    return false;
-}
-
-// The drop always comes first. Only someone who does one after another gets to see the other ones as well, and even then the
-// drop stays the most common one.
-#define SPREE_TIME (30 * 20)
-
-static s32 sSpreeTime; // Updates that are left for the next one
-static s32 sSpree;     // How many there were
-static u32 sWasUsed;   // All the others once, in any order, before one comes back
-
-void Izuna_PreUpdate(void) {
-    if (sSpreeTime > 0) {
-        sSpreeTime--;
-    } else {
-        sSpree = 0;
-    }
-}
-
-static Style ChooseStyle(void) {
-    Style style;
-
-    if ((sSpree == 0) || (Rand_ZeroOne() < ((sSpree == 1) ? 0.6f : 0.4f))) {
-        return STYLE_DROP;
-    }
-    if (sWasUsed == (((1 << STYLE_MAX) - 1) & ~(1 << STYLE_DROP))) {
-        sWasUsed = 0;
-    }
-    style = STYLE_ROUNDHOUSE + (s32)(Rand_ZeroOne() * (STYLE_MAX - STYLE_ROUNDHOUSE - 0.01f));
-    while (sWasUsed & (1 << style)) {
-        style = ((style + 1) < STYLE_MAX) ? (style + 1) : STYLE_ROUNDHOUSE;
-    }
-    return style;
+    return count;
 }
 
 s32 Izuna_TryStart(PlayState* play, Player* player, Actor* actor, Collider* attack) {
@@ -1147,19 +1481,14 @@ s32 Izuna_TryStart(PlayState* play, Player* player, Actor* actor, Collider* atta
         (actor->xzDistToPlayer > STRIKE_DISTANCE) || (fabsf(actor->playerHeightRel) > 25.0f)) {
         return false;
     }
-    style = ChooseStyle();
-    // Under a low ceiling there is no room to throw someone up.
+    // How far it is to the ceiling
     from = Ahead(&actor->world.pos, 0, 0.0f, 30.0f);
     to = Ahead(&actor->world.pos, 0, 0.0f, room);
     if (!IsFree(play, &from, &to, &hit)) {
         room = hit.y - actor->world.pos.y;
-        if ((room < (LOWEST + 45.0f)) && (style == STYLE_DROP)) {
-            style = STYLE_ROUNDHOUSE;
-        }
     }
 
     bzero(&sDrop, sizeof(sDrop));
-    sDrop.style = style;
     sDrop.height = room - 45.0f;
     sDrop.playerUpdate = player->actor.update;
     sDrop.yaw = actor->yawTowardsPlayer + 0x8000;
@@ -1187,27 +1516,30 @@ s32 Izuna_TryStart(PlayState* play, Player* player, Actor* actor, Collider* atta
     if (!CanLandAt(play, sDrop.gap + AWAY) && !CanLandAt(play, sDrop.gap + (AWAY * 0.5f))) {
         sDrop.landPos = sDrop.standPos;
     }
-    if (IS_FINS(style)) {
-        if (FindReach(play, style)) {
-            sDrop.standPos = GetSpot(0, sDrop.reach);
-            sDrop.standPos.y = sDrop.fromPos.y;
-            sDrop.cutFrame = (style == STYLE_PASS) ? 16 : (style == STYLE_CROSS) ? 19 : 22;
-        } else {
-            sDrop.style = style = STYLE_ROUNDHOUSE;
-        }
+    style = ChooseStyle(play, room);
+    if (style == STYLE_MAX) {
+        return false; // They just die.
     }
-    if (style != STYLE_DROP) {
-        sWasUsed |= 1 << style;
+    sDrop.style = sLastStyle = style;
+    if (IS_MOVE(style)) {
+        sDrop.move = style - STYLE_MOVES;
+        sDrop.skyHeight = CLAMP(room - 90.0f, 60.0f, SKY_HEIGHT);
+        sDrop.bodyPos = sDrop.floorPos;
+        sDrop.bodyUp.y = 1.0f;
     }
-    sSpree++;
-    sSpreeTime = SPREE_TIME;
     // Film from the side with the most room.
     from = Ahead(&sDrop.floorPos, 0, 0.0f, 40.0f);
     // His leg comes from the right, so the other side shows more of that kick.
-    sDrop.cameraSide = ((style == STYLE_ROUNDHOUSE) || (Rand_ZeroOne() < 0.5f)) ? 1 : -1;
-    to = Ahead(&from, sDrop.yaw + (sDrop.cameraSide * 0x4000), 220.0f, 0.0f);
-    if (!IsFree(play, &from, &to, &hit)) {
-        sDrop.cameraSide = -sDrop.cameraSide;
+    sDrop.cameraSide = ((style != STYLE_DROP) || (Rand_ZeroOne() < 0.5f)) ? 1 : -1;
+    if (IS_MOVE(style)) {
+        if (GetViewBlock(play, actor, sDrop.move, 1) > GetViewBlock(play, actor, sDrop.move, -1)) {
+            sDrop.cameraSide = -1;
+        }
+    } else {
+        to = Ahead(&from, sDrop.yaw + (sDrop.cameraSide * 0x4000), 220.0f, 0.0f);
+        if (!IsFree(play, &from, &to, &hit)) {
+            sDrop.cameraSide = -sDrop.cameraSide;
+        }
     }
 
     sDrop.victim = actor;
@@ -1230,7 +1562,7 @@ s32 Izuna_TryStart(PlayState* play, Player* player, Actor* actor, Collider* atta
         ModCamera_Start(play);
         return true;
     }
-    if (IS_FINS(style)) {
+    if (IS_MOVE(style)) {
         PlayAnim(play, player, &gPlayerAnim_pz_wait, 1.0f, 2.0f);
         ModCamera_Start(play);
         return true;

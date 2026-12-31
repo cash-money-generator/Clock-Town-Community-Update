@@ -87,6 +87,7 @@ static struct {
     f32 struggle; // 0 to 1
     BodyTurn turn;
     Vec3f pos[2];
+    Vec3f hang; // Where loose limbs point to, or zero for straight down
 } sGrip;
 
 static u32 sGripFrame;
@@ -533,6 +534,18 @@ void Dismember_StartGrip(Actor* actor, s16 side) {
     sGrip.side = side;
 }
 
+void Dismember_SetLoose(Actor* actor, f32 limp, f32 struggle, const Vec3f* direction) {
+    bzero(&sGrip, sizeof(sGrip));
+    sGrip.actor = actor;
+    sGrip.isFound = true;
+    sGrip.waist = -1;
+    sGrip.limb[0] = sGrip.limb[1] = -1;
+    sGrip.end[0] = sGrip.end[1] = -1;
+    sGrip.stretch = limp;
+    sGrip.struggle = struggle;
+    sGrip.hang = *direction;
+}
+
 void Dismember_SetGrip(f32 stretch, f32 struggle) {
     sGrip.stretch = stretch;
     sGrip.struggle = struggle;
@@ -605,9 +618,11 @@ static void StretchLimb(s32 limb, const BodyTurn* turn) {
     } else if ((limb > 0) && (sShapeCount[limb] > 0) && (sShapeCount[limb] <= max)) {
         s16 phase = (sGripFrame * 0x1D00) + (limb * 0x2B00);
 
-        target.x = Math_SinS(phase) * 0.7f * sGrip.struggle;
-        target.y = -1.0f;
-        target.z = Math_CosS(phase + (limb * 0x1100)) * 0.7f * sGrip.struggle;
+        s32 isDown = (sGrip.hang.x == 0.0f) && (sGrip.hang.y == 0.0f) && (sGrip.hang.z == 0.0f);
+
+        target.x = sGrip.hang.x + (Math_SinS(phase) * 0.7f * sGrip.struggle);
+        target.y = isDown ? -1.0f : sGrip.hang.y;
+        target.z = sGrip.hang.z + (Math_CosS(phase + (limb * 0x1100)) * 0.7f * sGrip.struggle);
         k *= 0.7f;
     } else {
         return;

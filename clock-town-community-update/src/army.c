@@ -2575,6 +2575,29 @@ static void DrawStreak(PlayState* play, Vec3f* from, Vec3f* to, f32 width, s32 a
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
+void Army_StartStreaks(PlayState* play) {
+    OPEN_DISPS(play->state.gfxCtx);
+    Gfx_SetupDL25_Xlu(play->state.gfxCtx);
+    gSPClearGeometryMode(POLY_XLU_DISP++, G_CULL_BACK | G_LIGHTING | G_FOG);
+    gDPSetRenderMode(POLY_XLU_DISP++, G_RM_PASS, G_RM_AA_ZB_XLU_SURF2);
+    gDPSetCombineLERP(POLY_XLU_DISP++, 0, 0, 0, SHADE, 0, 0, 0, SHADE, 0, 0, 0, COMBINED, 0, 0, 0, COMBINED);
+    CLOSE_DISPS(play->state.gfxCtx);
+    Matrix_Push();
+}
+
+// Pointed at both ends
+void Army_DrawStreak(PlayState* play, Vec3f* from, Vec3f* to, f32 width, s32 alpha) {
+    DrawStreak(play, from, to, width, alpha, true);
+}
+
+void Army_EndStreaks(PlayState* play) {
+    Matrix_Pop();
+    OPEN_DISPS(play->state.gfxCtx);
+    gDPPipeSync(POLY_XLU_DISP++);
+    gSPSetGeometryMode(POLY_XLU_DISP++, G_CULL_BACK | G_LIGHTING | G_FOG);
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
 static void DrawStreaks(PlayState* play) {
     s32 isAny = false;
     s32 i;
@@ -2588,11 +2611,7 @@ static void DrawStreaks(PlayState* play) {
     if (!isAny) {
         return;
     }
-    OPEN_DISPS(play->state.gfxCtx);
-    Gfx_SetupDL25_Xlu(play->state.gfxCtx);
-    gSPClearGeometryMode(POLY_XLU_DISP++, G_CULL_BACK | G_LIGHTING | G_FOG);
-    gDPSetRenderMode(POLY_XLU_DISP++, G_RM_PASS, G_RM_AA_ZB_XLU_SURF2);
-    gDPSetCombineLERP(POLY_XLU_DISP++, 0, 0, 0, SHADE, 0, 0, 0, SHADE, 0, 0, 0, COMBINED, 0, 0, 0, COMBINED);
+    Army_StartStreaks(play);
     for (i = 0; i < MAX_TRACERS; i++) {
         if (sTracers[i].life > 0) {
             if (sTracers[i].slash > 0) {
@@ -2614,9 +2633,7 @@ static void DrawStreaks(PlayState* play) {
             DrawStreak(play, &tail, &sShells[i].pos, 3.0f, 255, false);
         }
     }
-    gDPPipeSync(POLY_XLU_DISP++);
-    gSPSetGeometryMode(POLY_XLU_DISP++, G_CULL_BACK | G_LIGHTING | G_FOG);
-    CLOSE_DISPS(play->state.gfxCtx);
+    Army_EndStreaks(play);
 }
 
 // Covered in thick black fog, like burnt people

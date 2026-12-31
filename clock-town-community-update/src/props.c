@@ -6,6 +6,7 @@
 #include "corpses.h"
 #include "sneakers.h"
 #include "vehicle_models.h"
+#include "zora_show.h"
 
 // Things Link wears that aren't in the original game: the explosive vest takes the place of the Blast Mask, and the
 // wooden log mask that of Kafei's Mask, together with a bat instead of the sword. The Bunny Hood is a pair of sneakers.
@@ -207,6 +208,9 @@ RECOMP_HOOK("Player_PostLimbDrawGameplay") void Props_AfterLimb(PlayState* play,
     if (sDrawn != NULL) {
         Bloody_AfterLimb(limbIndex, *dList1, *dList2);
     }
+    if (sDrawn != NULL) {
+        ZoraShow_BeforeLimb(limbIndex, sIsFriend ? gLinkPeer : -1);
+    }
     // Limbs without a model are hidden, for example in first person.
     if ((sDrawn == NULL) || (*dList1 == NULL)) {
         return;
@@ -236,6 +240,7 @@ RECOMP_HOOK("Player_PostLimbDrawGameplay") void Props_AfterLimb(PlayState* play,
 }
 
 RECOMP_HOOK_RETURN("Player_PostLimbDrawGameplay") void Props_AfterLimbReturn(void) {
+    ZoraShow_AfterLimb();
     Dismember_IgnoreLimbs(false);
 }
 
@@ -276,6 +281,9 @@ static void FinishPlayer(void) {
         Izuna_AfterPlayerDraw(player);
         BloodBottle_AfterPlayerDraw();
         Bloody_AfterPlayerDraw(play, player);
+    }
+    if (player != NULL) {
+        ZoraShow_Draw(play, player, sIsFriend ? gLinkPeer : -1);
     }
     if ((player == NULL) || (sIsFriend ? (Vest_IsFriendBlownUp(gLinkPeer) || Vest_IsFriendInPieces(gLinkPeer)) : Vest_IsBlownUp())) {
         return;

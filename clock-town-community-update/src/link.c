@@ -1,4 +1,5 @@
 #include "link.h"
+#include "zora_show.h"
 #include "guns.h"
 #include "recompconfig.h"
 
@@ -1374,6 +1375,9 @@ RECOMP_EXPORT void AttackNpcs_LinkGive(PlayState* play, u32* words, s32 size, s3
             if (size == 6) {
                 Corpse_OnLink(play, words);
             }
+            break;
+        case LINK_ZORA:
+            ZoraShow_OnLink(play, peer, words, size);
             break;
         case LINK_PVP:
             if (size == 2) {

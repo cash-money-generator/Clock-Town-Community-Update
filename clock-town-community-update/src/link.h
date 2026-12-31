@@ -34,6 +34,7 @@ typedef enum {
     LINK_POLICE,    // Switched on or off in the debug menu
     LINK_SWITCH_PVP, // The same for hurting each other
     LINK_BODY,      // A bullet hit someone who is dead, or a loose part. Ignored by older versions.
+    LINK_ZORA,      // What he has in his hands during an execution. Ignored as well.
 } LinkEvent;
 
 // What is remembered of every area. Whoever wasn't there hears about it in the background, wherever they are.

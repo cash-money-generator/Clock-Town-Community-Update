@@ -82,6 +82,15 @@ void ModCamera_Shake(PlayState* play, s32 up, s32 side, s32 roll, s32 time) {
     Quake_SetDuration(quake, time);
 }
 
+// The same for whichever camera is used right now
+void ModCamera_ShakeAny(PlayState* play, s32 up, s32 side, s32 roll, s32 time) {
+    s16 quake = Quake_Request(GET_ACTIVE_CAM(play), QUAKE_TYPE_3);
+
+    Quake_SetSpeed(quake, 25000);
+    Quake_SetPerturbations(quake, up, side, 0, roll);
+    Quake_SetDuration(quake, time);
+}
+
 void ModCamera_End(PlayState* play) {
     if (sCamId == CAM_ID_NONE) {
         return;

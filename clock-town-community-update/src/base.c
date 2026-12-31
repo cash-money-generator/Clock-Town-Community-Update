@@ -367,7 +367,6 @@ RECOMP_HOOK("Actor_UpdateAll") void AttackNpcs_PreUpdateAll(PlayState* play, Act
     Feral_PreUpdate(play);
     Vehicle_PreUpdate(play);
     GunWheel_TakeInput(play);
-    Izuna_PreUpdate();
     Brawl_PreUpdate(play); // Last, with what the others left
 }
 
