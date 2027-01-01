@@ -10,6 +10,8 @@ void Carve_Draw(PlayState* play, u8 light);
 void Carve_HoldPlayer(PlayState* play); // Keeps him from walking out of the world through a hole
 s32 Carve_IsPart(s32 bgId);
 s32 Carve_IsInGround(const Vec3f* pos); // Whether there was dry ground here before an explosion
+s32 Carve_GetSceneWater(PlayState* play, f32 x, f32 z, f32* y); // Without what ran into the holes
+s32 Carve_IsFlooded(f32 x, f32 z);
 typedef s32 (*CarveIsPart)(const Vec3f pos[3], s32 isCollision);
 s32 Carve_HasCut(PlayState* play, CarveIsPart isPart);
 void Carve_Suspend(PlayState* play); // Before anything else changes that part of the area. Comes back by itself.

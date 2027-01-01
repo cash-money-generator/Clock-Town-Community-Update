@@ -3402,11 +3402,10 @@ static void FindGround(PlayState* play, Job* job) {
 
 static void DoGround(PlayState* play, Job* job) {
     Vec3f pos = job->pos;
-    WaterBox* waterBox;
     f32 waterY;
 
     if ((job->floorY <= BGCHECK_Y_MIN) || ((pos.y - job->floorY) >= 65.0f) || (job->bgId != BGCHECK_SCENE) ||
-        (WaterBox_GetSurface1(play, &play->colCtx, pos.x, pos.z, &waterY, &waterBox) && (waterY > job->floorY))) {
+        (Carve_GetSceneWater(play, pos.x, pos.z, &waterY) && (waterY > job->floorY))) {
         job->step = JOB_SOOT;
         return;
     }

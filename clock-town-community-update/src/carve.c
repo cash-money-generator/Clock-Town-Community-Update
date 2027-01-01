@@ -114,6 +114,7 @@ typedef struct {
     u8 isDirty;
     u8 isClear;
     u8 isSolid;
+    u8 isWater; // See flood.h
     u8 material;
     s16 first;
     s16 nextFound; // See FindPatch
@@ -231,6 +232,7 @@ static u32 sSeed;
 static Vec3f sRim[24]; // Where the last hole meets the surface
 static s32 sRimCount;
 static u32 sCutId;
+static s32 sIsFindingWater; // Instead of cutting anything
 
 // For the test, which has no way of seeing it otherwise
 s32 gCarveStats[8];
@@ -1588,6 +1590,15 @@ static void ReadCommand(const CARVE_CMD* cmd, u32 words[2]) {
 
     words[0] = cmd->words.w0;
     words[1] = cmd->words.w1;
+    if (sIsFindingWater) {
+        Patch* patch = FindPatch(sWorld, cmd);
+
+        if (patch != NULL) {
+            words[0] = patch->words[0];
+            words[1] = patch->words[1];
+        }
+        return;
+    }
     if (sIsNext && ((id == G_DL) || (id == G_SPNOOP) || (id == G_TRI1) || (id == G_TRI2) || (id == G_QUAD))) {
         Patch* patch;
 
@@ -1686,7 +1697,8 @@ static void CutPatches(PlayState* play, const Blast* blast) {
         Vec3f away;
 
         Sub(&patch->center, &blast->center, &away);
-        if (!patch->isUsed || (!patch->isDirty && (sqrtf(Dot(&away, &away)) > (patch->radius + (blast->radius * 2.4f))))) {
+        if (!patch->isUsed || patch->isWater ||
+            (!patch->isDirty && (sqrtf(Dot(&away, &away)) > (patch->radius + (blast->radius * 2.4f))))) {
             continue;
         }
         patch->first = -1; // The ones that are left get back in
@@ -1732,6 +1744,9 @@ static s32 sIsEdge; // Drawn like leaves and fences, which can have holes in the
 static s32 sHasMtx;
 static s32 sIsClear;
 static u8* sSegments[4];
+
+static void AddWater(PlayState* play, CARVE_CMD* cmd, const u32 words[2], s32 numTris);
+s32 Carve_GetSceneWater(PlayState* play, f32 x, f32 z, f32* y);
 
 static void* ToPtr(u32 addr) {
     u32 segment = addr >> 24;
@@ -1908,7 +1923,6 @@ static s32 IsFloor(PlayState* play, const u32 words[2], s32 numTris) {
 
 // The top of water closes again after an explosion.
 static s32 IsWater(PlayState* play, const Vec3f pos[3]) {
-    WaterBox* waterBox;
     f32 low = MIN(MIN(pos[0].y, pos[1].y), pos[2].y);
     f32 high = MAX(MAX(pos[0].y, pos[1].y), pos[2].y);
     f32 x = (pos[0].x + pos[1].x + pos[2].x) / 3.0f;
@@ -1921,8 +1935,8 @@ static s32 IsWater(PlayState* play, const Vec3f pos[3]) {
     }
     for (i = 0; i < 4; i++) {
         // It can reach further than where anyone can swim.
-        if (WaterBox_GetSurface1(play, &play->colCtx, (i == 3) ? x : (pos[i].x + ((x - pos[i].x) * 0.1f)),
-                                 (i == 3) ? z : (pos[i].z + ((z - pos[i].z) * 0.1f)), &surface, &waterBox) &&
+        if (Carve_GetSceneWater(play, (i == 3) ? x : (pos[i].x + ((x - pos[i].x) * 0.1f)),
+                                (i == 3) ? z : (pos[i].z + ((z - pos[i].z) * 0.1f)), &surface) &&
             (surface > (low - 8.0f)) && (surface < (high + 8.0f))) {
             return true;
         }
@@ -2109,13 +2123,13 @@ static void CutDL(PlayState* play, const Blast* blast, CARVE_CMD* gfx, s32 depth
             }
             case G_TRI1:
                 if (!sHasMtx) {
-                    CutCommand(play, blast, gfx, words, 1);
+                    (sIsFindingWater ? AddWater(play, gfx, words, 1) : CutCommand(play, blast, gfx, words, 1));
                 }
                 break;
             case G_TRI2:
             case G_QUAD:
                 if (!sHasMtx) {
-                    CutCommand(play, blast, gfx, words, 2);
+                    (sIsFindingWater ? AddWater(play, gfx, words, 2) : CutCommand(play, blast, gfx, words, 2));
                 }
                 break;
             default:
@@ -2134,6 +2148,31 @@ static void CutEntry(PlayState* play, const Blast* blast, Gfx* opa, Gfx* xlu) {
         sHasMtx = false;
         sIsClear = i == 1;
         CutDL(play, blast, ToPtr((u32)((i == 0) ? opa : xlu)), 0);
+    }
+}
+
+// Everything that is drawn here
+static void CutRoom(PlayState* play, const Blast* blast) {
+    RoomShape* shape = play->roomCtx.curRoom.roomShape;
+    s32 i;
+
+    if (shape == NULL) {
+        return;
+    }
+    sSegments[2] = play->sceneSegment;
+    sSegments[3] = play->roomCtx.curRoom.segment;
+    if (shape->base.type == ROOM_SHAPE_TYPE_CULLABLE) {
+        RoomShapeCullableEntry* entries = Lib_SegmentedToVirtual(shape->cullable.entries);
+
+        for (i = 0; i < shape->cullable.numEntries; i++) {
+            CutEntry(play, blast, entries[i].opa, entries[i].xlu);
+        }
+    } else if (shape->base.type == ROOM_SHAPE_TYPE_NORMAL) {
+        RoomShapeDListsEntry* entries = Lib_SegmentedToVirtual(shape->normal.entries);
+
+        for (i = 0; i < shape->normal.numEntries; i++) {
+            CutEntry(play, blast, entries[i].opa, entries[i].xlu);
+        }
     }
 }
 
@@ -2226,7 +2265,8 @@ static s32 CountPieces(const Blast* blast) {
         Vec3f away;
 
         Sub(&patch->center, &blast->center, &away);
-        if (!patch->isUsed || (!patch->isDirty && (sqrtf(Dot(&away, &away)) > (patch->radius + (blast->radius * 2.4f))))) {
+        if (!patch->isUsed || patch->isWater ||
+            (!patch->isDirty && (sqrtf(Dot(&away, &away)) > (patch->radius + (blast->radius * 2.4f))))) {
             continue;
         }
         for (index = patch->first; index >= 0; index = sTris[index].next) {
@@ -2302,8 +2342,6 @@ static s32 CutDrawn(PlayState* play, Blast* blast) {
     if ((shape == NULL) || (sTrisLeft < 1200) || (sPatchCount > (MAX_PATCHES - 80))) {
         return false;
     }
-    sSegments[2] = play->sceneSegment;
-    sSegments[3] = play->roomCtx.curRoom.segment;
     // Between that many small pieces a simpler shape looks the same, and is a lot less work.
     blast->isFine = CountPieces(blast) < 120;
     FindOld(blast, true);
@@ -2336,19 +2374,7 @@ static s32 CutDrawn(PlayState* play, Blast* blast) {
         }
     }
     CutPatches(play, blast);
-    if (shape->base.type == ROOM_SHAPE_TYPE_CULLABLE) {
-        RoomShapeCullableEntry* entries = Lib_SegmentedToVirtual(shape->cullable.entries);
-
-        for (i = 0; i < shape->cullable.numEntries; i++) {
-            CutEntry(play, blast, entries[i].opa, entries[i].xlu);
-        }
-    } else if (shape->base.type == ROOM_SHAPE_TYPE_NORMAL) {
-        RoomShapeDListsEntry* entries = Lib_SegmentedToVirtual(shape->normal.entries);
-
-        for (i = 0; i < shape->normal.numEntries; i++) {
-            CutEntry(play, blast, entries[i].opa, entries[i].xlu);
-        }
-    }
+    CutRoom(play, blast);
     for (i = 0; i < sNearCount; i++) {
         isCut |= sNear[i].isCut;
     }
@@ -3358,6 +3384,10 @@ static s32 IsFull(void) {
            (sTakenCount > (MAX_TAKEN - 150)) || (sTrisLeft < 1200) || (sPatchCount > (MAX_PATCHES - 80));
 }
 
+#include "flood.h"
+
+static s32 sIsSuspended; // Everything was put back for a moment, and has to come back at once.
+
 static s32 DoBlast(PlayState* play, Blast* blast) {
     // An invisible wall in a hole is worse than no hole.
     if ((play->colCtx.colHeader == NULL) || IsFull()) {
@@ -3380,6 +3410,9 @@ static s32 DoBlast(PlayState* play, Blast* blast) {
         sIsBlank = false;
         Destruction_ClearSoot(play, &blast->center, blast->radius);
         Splatter_OnHole(&blast->center, blast->radius);
+        if (!sIsSuspended) {
+            Flood_OnHole(play, blast);
+        }
     }
     return true;
 }
@@ -3586,8 +3619,14 @@ static void UseNext(PlayState* play) {
         }
     }
     UpdateCollision(play);
+    if (sHasFoundWater) {
+        Flood_Make(play);
+    }
     for (i = sBlastCount - 1; i >= 0; i--) {
         if (sNextBlasts[i].isGone) {
+            if (sBlasts[i].scene == play->sceneId) {
+                Flood_OnHole(play, &sBlasts[i]);
+            }
             Splatter_OnHole(&sBlasts[i].center, sBlasts[i].radius); // What was in it is below the ground now.
             RemoveBlast(i, sNextBlasts[i].isGone != HEARD_GONE);
         }
@@ -3773,14 +3812,17 @@ static void Restore(PlayState* play) {
     }
     ClearDrawn();
     ClearCollision();
+    if (sIsSuspended) {
+        RemoveBoxes(play);
+    } else {
+        Flood_Forget(play);
+    }
     DynaPoly_UpdateContext(play, &play->colCtx.dyna);
     sIsBlank = true;
     Surface_Forget();
 }
 
 static s32 sHasNews; // Another player made a hole here before we came.
-static s32 sIsSuspended; // Everything was put back for a moment, and has to come back at once.
-
 // Expects that the area is there, and that no other part of it is being loaded.
 void Carve_Update(PlayState* play) {
     Room* room = &play->roomCtx.curRoom;
@@ -3810,6 +3852,7 @@ void Carve_Update(PlayState* play) {
             sMustRedo |= sIsMakingNext;
             ForgetNext();
             ClearDrawn();
+            Flood_Forget(play);
         }
         sIsOn = true;
         sRoom = room->segment;
@@ -3819,6 +3862,9 @@ void Carve_Update(PlayState* play) {
     if (sMustRedo) {
         sMustRedo = false;
         StartNext();
+    }
+    if (!isNew) {
+        Flood_Update(play);
     }
     if (sIsMakingNext && !isNew) {
         MakeNext(play);
@@ -3848,6 +3894,9 @@ void Carve_Update(PlayState* play) {
                 UpdateCollision(play);
             }
         }
+    }
+    if (sIsSuspended && sHasFoundWater) {
+        Flood_Make(play);
     }
     sIsSuspended = false;
     sHasNews |= isLate;
@@ -3944,9 +3993,9 @@ s32 Carve_HasCut(PlayState* play, CarveIsPart isPart) {
 
 void Carve_Suspend(PlayState* play) {
     if (sIsOn && !sIsBlank) {
+        sIsSuspended = true;
         Restore(play);
         sIsOn = false;
-        sIsSuspended = true;
     }
 }
 
@@ -3965,6 +4014,8 @@ void Carve_Reset(void) {
     ForgetNext();
     ClearDrawn();
     ClearCollision();
+    Flood_Forget(NULL);
+    sIsSuspended = false;
     sIsBlank = true;
     sIsOn = false;
     sRoom = NULL;

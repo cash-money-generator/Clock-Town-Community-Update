@@ -67,7 +67,7 @@ s32 Water_GetSurface(PlayState* play, f32 x, f32 z, f32* y) {
     pos.x = x;
     pos.y = *y;
     pos.z = z;
-    return !Carve_IsInGround(&pos);
+    return !Carve_IsInGround(&pos) || Carve_IsFlooded(x, z);
 }
 
 static void PlayWater(PlayState* play, Vec3f* pos, u16 sfxId, f32 pitch, f32 volume) {
