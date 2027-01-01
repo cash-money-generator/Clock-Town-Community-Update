@@ -196,6 +196,7 @@ typedef struct {
     u8 shapes[BATCH_SPLATS];
     u8 known[BATCH_SPLATS];
     u8 allKnown; // The players who know all of them
+    u32 unchecked; // Which ones may have nothing below them, see CheckHoles
 } SplatBatch;
 
 static SplatBatch sBatches[MAX_BATCHES];
@@ -271,6 +272,7 @@ static SplatBatch* GetBatch(Vec3f* pos, s32 kind, s32 scene) {
     batch->isCovered = -1;
     batch->wash = 0.0f;
     batch->hidden = 0;
+    batch->unchecked = 0;
     batch->radius = 0.0f;
     batch->origin = *pos;
     return batch;
@@ -327,6 +329,7 @@ static void DrySplat(Splat* splat) {
         vtx[i].v.cn[0] = vtx[i].v.cn[1] = vtx[i].v.cn[2] = (splat->shade * 255) / FULL_SHADE;
         batch->radius = MAX(batch->radius, sqrtf(SQ(dx) + SQ(dy) + SQ(dz)));
     }
+    batch->unchecked |= 1U << batch->count; // A small part of it can still stick out over an edge.
     FinishSplat(batch, splat->shape, Respawn_GetTime(), splat->known);
 }
 // dry end
@@ -482,10 +485,10 @@ static Hole sHoles[MAX_HOLES];
 static s32 sHoleCount;
 static s32 sHoleBatch;
 
-void Splatter_OnHole(Vec3f* pos, f32 radius) {
+// Takes away what hangs in the air around here.
+void Splatter_CheckStains(Vec3f* pos, f32 radius) {
     Hole* hole;
 
-    Gore_OnHole(pos, radius);
     if (sHoleCount < MAX_HOLES) {
         hole = &sHoles[sHoleCount++];
         hole->pos = *pos;
@@ -494,6 +497,12 @@ void Splatter_OnHole(Vec3f* pos, f32 radius) {
     }
     hole = &sHoles[MAX_HOLES - 1];
     hole->radius = MAX(hole->radius, Math_Vec3f_DistXYZ(&hole->pos, pos) + radius);
+    sHoleBatch = 0; // Once more, for the larger one
+}
+
+void Splatter_OnHole(Vec3f* pos, f32 radius) {
+    Gore_OnHole(pos, radius);
+    Splatter_CheckStains(pos, radius);
 }
 
 static void CropStain(PlayState* play, SplatBatch* batch, Vtx* vtx, Hole* hole) {
@@ -514,7 +523,7 @@ static void CropStain(PlayState* play, SplatBatch* batch, Vtx* vtx, Hole* hole) 
     middle.x = (corners[0].x + corners[2].x) * 0.5f;
     middle.y = (corners[0].y + corners[2].y) * 0.5f;
     middle.z = (corners[0].z + corners[2].z) * 0.5f;
-    if (Math_Vec3f_DistXYZ(&middle, &hole->pos) > ((hole->radius * 1.3f) + Math_Vec3f_DistXYZ(&middle, &corners[0]))) {
+    if ((hole != NULL) && (Math_Vec3f_DistXYZ(&middle, &hole->pos) > ((hole->radius * 1.3f) + Math_Vec3f_DistXYZ(&middle, &corners[0])))) {
         return;
     }
     part = Surface_CropStain(play, corners, left);
@@ -539,11 +548,35 @@ static void CropStain(PlayState* play, SplatBatch* batch, Vtx* vtx, Hole* hole) 
             vtx[i].v.tc[k] = was[0].v.tc[k] + ((was[1].v.tc[k] - was[0].v.tc[k]) * u) + ((was[3].v.tc[k] - was[0].v.tc[k]) * v);
         }
     }
+    batch->unchecked |= 1U << ((vtx - batch->vtx[0]) / SHAPE_VERTS); // What is left is looked at more closely.
 }
 
 static void CheckHoles(PlayState* play) {
     u32 start = osGetCount();
     s32 i;
+    s32 k;
+
+    // What they were on can be gone since we were here, or only in this game.
+    for (i = 0; (i < MAX_BATCHES) && (play->roomCtx.curRoom.segment != NULL); i++) {
+        SplatBatch* batch = &sBatches[i];
+        u32 again = 0;
+
+        if ((batch->unchecked == 0) || (batch->count == 0) || (batch->scene != play->sceneId)) {
+            continue;
+        }
+        if ((osGetCount() - start) > HOLE_TIME) {
+            return;
+        }
+        // Only the room that we are in is known.
+        for (k = 0; (k < batch->count) && (play->roomList.count == 1); k++) {
+            if (batch->unchecked & (1U << k)) {
+                batch->unchecked &= ~(1U << k);
+                CropStain(play, batch, batch->vtx[k], NULL);
+                again |= batch->unchecked & (1U << k);
+            }
+        }
+        batch->unchecked = again;
+    }
 
     while (sHoleCount > 0) {
         Hole* hole = &sHoles[0];
@@ -821,6 +854,7 @@ static void LearnSplats(SplatNews* news, s32 bytes) {
             }
             batch->radius = MAX(batch->radius, sqrtf(dist));
         }
+        batch->unchecked |= 1U << batch->count;
         FinishSplat(batch, news->splats[i].shape, news->time, 0xFF);
     }
     sHasPrinted = true; // So that there aren't too many
@@ -874,6 +908,9 @@ void Splatter_Reset(void) {
         LimitTemporary(0, KIND_PALE);
         bzero(sPools, sizeof(sPools));
         bzero(sWallSpots, sizeof(sWallSpots));
+    }
+    for (i = 0; i < MAX_BATCHES; i++) {
+        sBatches[i].unchecked = 0xFFFFFFFF;
     }
     Gore_Reset();
     bzero(sRainRings, sizeof(sRainRings));

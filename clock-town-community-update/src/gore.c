@@ -742,7 +742,6 @@ void Gore_ForgetAll(void) {
     }
 }
 
-// What they were on is gone, so they fall.
 // What was lying there falls down.
 void Gore_OnHole(Vec3f* pos, f32 radius) {
     s32 i;

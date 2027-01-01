@@ -288,6 +288,7 @@ f32 Surface_CropStain(PlayState* play, const Vec3f corners[4], f32 left[2][2]);
 s32 Surface_IsSeenBetween(PlayState* play, const Vec3f* from, const Vec3f* to);
 s32 Surface_IsInAir(PlayState* play, Vec3f* from, Vec3f* to, f32* dist, Vec3f* normal);
 void Splatter_RemoveInside(Vec3f* min, Vec3f* max);
+void Splatter_CheckStains(Vec3f* pos, f32 radius);
 void Splatter_OnHole(Vec3f* pos, f32 radius); // There's a new hole, so nothing can be left hanging over it.
 void Splatter_Spray(Vec3f* pos, s32 count, f32 speed, f32 up, f32 size);
 void Splatter_Jet(Vec3f* pos, s16 yaw, s32 count, f32 speed, f32 up, f32 size);

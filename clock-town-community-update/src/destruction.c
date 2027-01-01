@@ -2020,8 +2020,9 @@ static void RemoveFromCollision(PlayState* play) {
 }
 
 // Bullet holes, scorch marks and blood on something that is gone
-static void RemoveMarks(PlayState* play, Piece* piece) {
-    Vec3f min = { piece->min.x - 5.0f, piece->min.y + 5.0f, piece->min.z - 5.0f };
+static void RemoveMarks(PlayState* play, Piece* piece, s32 isRaised) {
+    f32 low = isRaised ? -5.0f : 5.0f; // What it stood on keeps its own.
+    Vec3f min = { piece->min.x - 5.0f, piece->min.y + low, piece->min.z - 5.0f };
     Vec3f max = { piece->max.x + 5.0f, piece->max.y + 5.0f, piece->max.z + 5.0f };
     s32 i;
     s32 k;
@@ -2038,7 +2039,7 @@ static void RemoveMarks(PlayState* play, Piece* piece) {
             Vtx* vtx = group->vtx[0][k];
 
             if (IsInside(piece, group->origin.x + (vtx->v.ob[0] / HOLE_SCALE), group->origin.y + (vtx->v.ob[1] / HOLE_SCALE) - 5.0f,
-                         group->origin.z + (vtx->v.ob[2] / HOLE_SCALE), 5.0f, -5.0f)) {
+                         group->origin.z + (vtx->v.ob[2] / HOLE_SCALE), 5.0f, -low)) {
                 for (n = 0; n < HOLE_VERTS; n++) {
                     group->vtx[1][k][n] = vtx[0];
                     vtx[n] = vtx[0];
@@ -2054,6 +2055,15 @@ static void RemoveMarks(PlayState* play, Piece* piece) {
             sCraters[i].scene = -1;
         }
     }
+}
+
+// Whether there is nothing right below it, like a roof
+static s32 IsRaised(PlayState* play, Piece* piece) {
+    Vec3f pos = { (piece->min.x + piece->max.x) * 0.5f, piece->min.y + 3.0f, (piece->min.z + piece->max.z) * 0.5f };
+    CollisionPoly* poly;
+    s32 bgId;
+
+    return BgCheck_EntityRaycastFloor3(&play->colCtx, &poly, &bgId, &pos) < (piece->min.y - 8.0f);
 }
 
 // The festival tower. More of it is built every day.
@@ -2184,6 +2194,13 @@ static void RemoveFromArea(PlayState* play, Breakable* breakable) {
     }
     RemoveFromCollision(play);
     Surface_Forget();
+    for (i = 0; i < breakable->count; i++) {
+        Piece* piece = &sPieces[breakable->first + i];
+        Vec3f center = { (piece->min.x + piece->max.x) * 0.5f, (piece->min.y + piece->max.y) * 0.5f, (piece->min.z + piece->max.z) * 0.5f };
+        Vec3f corner = { piece->max.x, piece->max.y, piece->max.z };
+
+        Splatter_CheckStains(&center, Math_Vec3f_DistXYZ(&center, &corner) + 15.0f);
+    }
 }
 
 static s32 IsTowerRope(s32 piece) {
@@ -2382,7 +2399,7 @@ static void Break(PlayState* play, s32 index, Vec3f* from, f32 force) {
     }
     Remove(play, index);
     if (index >= FIRST_SMALL) {
-        RemoveMarks(play, &sPieces[breakable->first]);
+        RemoveMarks(play, &sPieces[breakable->first], IsRaised(play, &sPieces[breakable->first]));
         ShatterSmall(play, index, from, force);
         return;
     }
@@ -2395,7 +2412,7 @@ static void Break(PlayState* play, s32 index, Vec3f* from, f32 force) {
         if (sStates[TOWER].isBroken && IsTowerRope(breakable->first + i)) {
             continue; // Already fell down together with the tower
         }
-        RemoveMarks(play, piece);
+        RemoveMarks(play, piece, IsRaised(play, piece));
         Math_Vec3s_ToVec3f(&min, &piece->min);
         Math_Vec3s_ToVec3f(&max, &piece->max);
         Shatter(play, &min, &max,
@@ -3294,7 +3311,7 @@ static void RemoveMarksNear(PlayState* play, Vec3f* pos, f32 radius) {
     piece.max.y = pos->y + radius;
     piece.max.z = pos->z + radius;
     piece.type = PIECE_SOLID;
-    RemoveMarks(play, &piece);
+    RemoveMarks(play, &piece, false);
 }
 
 // The nearest wall or ceiling

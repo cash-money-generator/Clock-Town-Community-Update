@@ -7,11 +7,14 @@
 #define MAX_TRIANGLES 12000
 #define BOX_TRIANGLES 12
 #define MAX_POSTS 48
-#define MAX_NEAR 96
+#define MAX_NEAR 160
+#define BACKING 8.0f // How far behind a picture with holes something solid can be, like the ground below the edge of a path
 
 typedef struct {
     s16 pos[3][3];
     s16 isClear; // See-through, like light that falls through a window
+    s16 cutout;   // Its picture has holes in it, like a fence. 1 more than where it is in sCutouts, or -1 if nobody knows where they are.
+    s16 isOneSided; // It can only be seen from the side that its normal points to
 } Triangle;
 
 typedef struct {
@@ -36,6 +39,7 @@ static Post sPosts[MAX_POSTS];
 static s32 sPostCount;
 static s32 sIsUsable; // False if there's too much to remember, or if the area is a flat picture
 static void* sRoom;
+static void* sPictureRoom; // The pictures stay the same when something is gone.
 static s16 sScene = -1;
 static s8 sRoomNum = -1;
 
@@ -44,8 +48,52 @@ static Vtx* sLoaded[64];
 static Vec3f sMtxPos;
 static s32 sHasMtx;
 static s32 sIsClear;
+static s32 sIsCutout;
+static s32 sIsOneSided;
 static u8* sSegment[4];
 
+// The picture that is used. Many that could have holes don't have any.
+#define MAX_PICTURES 64
+typedef struct {
+    u8 format;
+    u8 size;
+    u16 memory;
+    u16 palette;
+    u16 line; // In texels
+    s16 start[2];
+    s16 length[2];
+    u8 mode[2]; // Repeated, mirrored or stretched
+    u8 mask[2];
+    u8 shift[2];
+} Tile;
+
+typedef struct {
+    u8* data;
+    u8* colors;
+    s32 hasHoles;
+} Picture;
+
+// A triangle that has a picture with holes
+#define MAX_CUTOUTS 600
+typedef struct {
+    Tile tile;
+    u8* data;
+    u8* colors;
+    f32 at[3][2]; // Of its corners, in texels
+} Cutout;
+
+static Cutout sCutouts[MAX_CUTOUTS];
+static s32 sCutoutCount;
+static f32 sPictureScale[2];
+static Tile sTiles[8];
+static u8* sImage;
+static u8* sImageAt[512]; // For each place in the texture memory
+static s32 sHasHoles;     // Of the current one, -1 if it still has to be looked at
+static Picture sPictures[MAX_PICTURES];
+static s32 sPictureCount;
+
+static s32 sIsFoundCutout; // About what FindDrawn found
+static s32 sIsFoundBack;   // It can't be seen from here.
 static CollisionPoly sFound; // Like the one that was hit, but with the slope of what is drawn there
 
 void Surface_Forget(void) {
@@ -56,6 +104,109 @@ static void* ToPtr(u32 addr) {
     u32 segment = addr >> 24;
 
     return ((segment < 4) && (sSegment[segment] != NULL)) ? (sSegment[segment] + (addr & 0xFFFFFF)) : NULL;
+}
+
+static s32 IsSolidTexel(const Tile* tile, const u8* data, const u8* colors, s32 x, s32 y) {
+    s32 i = (y * tile->line) + x;
+    s32 value = (tile->size == G_IM_SIZ_4b) ? ((data[i >> 1] >> ((i & 1) ? 0 : 4)) & 0xF) : data[(i << tile->size) >> 1];
+
+    switch (tile->format) {
+        case G_IM_FMT_RGBA:
+            return (tile->size == G_IM_SIZ_32b) ? (data[(i * 4) + 3] >= 128) : (data[(i * 2) + 1] & 1);
+        case G_IM_FMT_CI:
+            return colors[(value * 2) + 1] & 1;
+        case G_IM_FMT_IA:
+            return (tile->size == G_IM_SIZ_16b)  ? (data[(i * 2) + 1] >= 128)
+                   : (tile->size == G_IM_SIZ_8b) ? ((value & 0xF) >= 8)
+                                                 : (value & 1);
+        default:
+            return false;
+    }
+}
+
+// Without what is repeated
+static s32 GetLength(const Tile* tile, s32 axis) {
+    return (tile->mask[axis] == 0) ? tile->length[axis] : MIN(tile->length[axis], 1 << tile->mask[axis]);
+}
+
+static s32 LookForHoles(const Tile* tile, const u8* data, const u8* colors) {
+    s32 width = GetLength(tile, 0);
+    s32 height = GetLength(tile, 1);
+    s32 x;
+    s32 y;
+
+    for (y = 0; y < height; y++) {
+        for (x = 0; x < width; x++) {
+            if (!IsSolidTexel(tile, data, colors, x, y)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static u8* GetPicture(u8** colors) {
+    const Tile* tile = &sTiles[0];
+    u8* data = sImageAt[tile->memory];
+
+    *colors = (tile->format == G_IM_FMT_CI) ? sImageAt[(tile->palette + 256) & 511] : NULL;
+    if ((tile->format == G_IM_FMT_CI) && (*colors == NULL)) {
+        return NULL;
+    }
+    return ((tile->line == 0) || ((tile->line * GetLength(tile, 1)) > 8192)) ? NULL : data;
+}
+
+static s32 HasHoles(void) {
+    u8* colors;
+    u8* data = GetPicture(&colors);
+    Picture* picture;
+    s32 i;
+
+    if (data == NULL) {
+        return true; // Nobody knows.
+    }
+    for (i = 0; i < sPictureCount; i++) {
+        if ((sPictures[i].data == data) && (sPictures[i].colors == colors)) {
+            return sPictures[i].hasHoles;
+        }
+    }
+    if (sPictureCount >= MAX_PICTURES) {
+        return true;
+    }
+    picture = &sPictures[sPictureCount++];
+    picture->data = data;
+    picture->colors = colors;
+    picture->hasHoles = LookForHoles(&sTiles[0], data, colors);
+    return picture->hasHoles;
+}
+
+static s32 AddCutout(Vtx* vtx[3]) {
+    Cutout* cutout = &sCutouts[sCutoutCount];
+    s32 i;
+    s32 k;
+
+    if (sCutoutCount >= MAX_CUTOUTS) {
+        return -1;
+    }
+    cutout->data = GetPicture(&cutout->colors);
+    if (cutout->data == NULL) {
+        return -1;
+    }
+    cutout->tile = sTiles[0];
+    for (k = 0; k < 2; k++) {
+        s32 shift = cutout->tile.shift[k];
+        f32 scale = sPictureScale[k] / 32.0f;
+
+        if (shift <= 10) {
+            scale /= 1 << shift;
+        } else {
+            scale *= 1 << (16 - shift);
+        }
+        for (i = 0; i < 3; i++) {
+            cutout->at[i][k] = (vtx[i]->v.tc[k] * scale) - (cutout->tile.start[k] * 0.25f);
+        }
+    }
+    return ++sCutoutCount;
 }
 
 static void AddTriangle(u32 corners) {
@@ -99,6 +250,11 @@ static void AddTriangle(u32 corners) {
     }
     triangle = &sTriangles[sCount++];
     triangle->isClear = sIsClear;
+    if (sIsCutout && (sHasHoles < 0)) {
+        sHasHoles = HasHoles();
+    }
+    triangle->cutout = (sIsCutout && sHasHoles) ? AddCutout(vtx) : 0;
+    triangle->isOneSided = sIsOneSided;
     for (i = 0; i < 3; i++) {
         for (k = 0; k < 3; k++) {
             triangle->pos[i][k] = vtx[i]->v.ob[k];
@@ -162,6 +318,61 @@ static void ReadDL(SURFACES_GFX* gfx, s32 depth) {
                 }
                 break;
             }
+            case G_TEXTURE:
+                sPictureScale[0] = (w1 >> 16) / 65535.0f;
+                sPictureScale[1] = (w1 & 0xFFFF) / 65535.0f;
+                break;
+            case G_SETTIMG:
+                sImage = ToPtr(w1);
+                break;
+            case G_SETTILE: {
+                Tile* tile = &sTiles[(w1 >> 24) & 7];
+
+                tile->format = (w0 >> 21) & 7;
+                tile->size = (w0 >> 19) & 3;
+                tile->memory = w0 & 511;
+                tile->palette = ((w1 >> 20) & 0xF) * 16;
+                tile->line = ((w0 >> 9) & 511) * ((tile->size == G_IM_SIZ_4b) ? 16 : (tile->size == G_IM_SIZ_8b) ? 8 : 4);
+                tile->mode[1] = (w1 >> 18) & 3;
+                tile->mask[1] = (w1 >> 14) & 0xF;
+                tile->shift[1] = (w1 >> 10) & 0xF;
+                tile->mode[0] = (w1 >> 8) & 3;
+                tile->mask[0] = (w1 >> 4) & 0xF;
+                tile->shift[0] = w1 & 0xF;
+                sHasHoles = -1;
+                break;
+            }
+            case G_SETTILESIZE: {
+                Tile* tile = &sTiles[(w1 >> 24) & 7];
+
+                tile->start[0] = (w0 >> 12) & 0xFFF;
+                tile->start[1] = w0 & 0xFFF;
+                tile->length[0] = ((((w1 >> 12) & 0xFFF) - tile->start[0]) >> 2) + 1;
+                tile->length[1] = (((w1 & 0xFFF) - tile->start[1]) >> 2) + 1;
+                sHasHoles = -1;
+                break;
+            }
+            case G_LOADBLOCK:
+            case G_LOADTILE:
+            case G_LOADTLUT:
+                sImageAt[sTiles[(w1 >> 24) & 7].memory] = sImage;
+                sHasHoles = -1;
+                break;
+            case G_GEOMETRYMODE:
+                sIsOneSided = (((sIsOneSided ? G_CULL_BACK : 0) & w0) | w1) & G_CULL_BACK;
+                break;
+            case G_SETOTHERMODE_L: {
+                s32 length = (w0 & 0xFF) + 1;
+                s32 shift = 32 - length - ((w0 >> 8) & 0xFF);
+
+                if ((shift <= 12) && ((shift + length) > 12)) {
+                    sIsCutout = (w1 & CVG_X_ALPHA) != 0;
+                }
+                break;
+            }
+            case G_RDPSETOTHERMODE:
+                sIsCutout = (w1 & CVG_X_ALPHA) != 0;
+                break;
             case G_TRI1:
                 AddTriangle(w0);
                 break;
@@ -245,11 +456,22 @@ static s32 IsReady(PlayState* play) {
     if ((sRoom == room->segment) && (sScene == play->sceneId) && (sRoomNum == room->num)) {
         return sIsUsable;
     }
+    if ((sPictureRoom != room->segment) || (sScene != play->sceneId) || (sRoomNum != room->num)) {
+        sPictureRoom = room->segment;
+        sPictureCount = 0;
+    }
+    bzero(sImageAt, sizeof(sImageAt));
+    bzero(sTiles, sizeof(sTiles));
+    sPictureScale[0] = sPictureScale[1] = 1.0f;
+    sCutoutCount = 0;
+    sHasHoles = -1;
     sRoom = room->segment;
     sScene = play->sceneId;
     sRoomNum = room->num;
     sCount = sPostCount = 0;
     sHasMtx = false;
+    sIsCutout = false;
+    sIsOneSided = true; // Like the game starts a room
     sIsUsable = true;
     bzero(sLoaded, sizeof(sLoaded));
     sSegment[2] = play->sceneSegment;
@@ -283,6 +505,8 @@ static s32 IsReady(PlayState* play) {
 
         while ((sCount < MAX_TRIANGLES) &&
                Carve_GetTriangle(&patch, &index, sTriangles[sCount].pos, &sTriangles[sCount].isClear)) {
+            sTriangles[sCount].cutout = sTriangles[sCount].isClear ? -1 : 0; // It may be either of them.
+            sTriangles[sCount].isOneSided = false;
             sCount++;
         }
     }
@@ -366,7 +590,9 @@ static s32 FindDrawn(const Vec3f* from, const Vec3f* dir, f32 start, f32 end, f3
         Vec3f n;
         Vec3f pos;
         f32 toward;
+        f32 away;
         f32 t;
+        s32 isBare;
 
         if (((i % BOX_TRIANGLES) == 0) && !Crosses(&sBoxes[i / BOX_TRIANGLES], from, &inverse, start, end)) {
             i += BOX_TRIANGLES - 1;
@@ -384,7 +610,10 @@ static s32 FindDrawn(const Vec3f* from, const Vec3f* dir, f32 start, f32 end, f3
             continue;
         }
         t = (sDists[i] - Dot(from, &n)) / toward;
-        if ((t < start) || (t > end) || (fabsf(t - expected) >= best)) {
+        // At the same place, something with a surface comes first.
+        isBare = (triangle->cutout != 0) || (triangle->isOneSided && (toward > 0.0f));
+        away = fabsf(t - expected) + (isBare ? 1.0f : 0.0f);
+        if ((t < start) || (t > end) || (away >= best)) {
             continue;
         }
         pos.x = from->x + (dir->x * t);
@@ -393,7 +622,9 @@ static s32 FindDrawn(const Vec3f* from, const Vec3f* dir, f32 start, f32 end, f3
         if (!IsWithin(triangle, &n, &pos, 1.5f)) {
             continue;
         }
-        best = fabsf(t - expected);
+        best = away;
+        sIsFoundCutout = triangle->cutout != 0;
+        sIsFoundBack = triangle->isOneSided && (toward > 0.0f);
         *dist = t;
         *normal = n;
         if (toward > 0.0f) {
@@ -417,6 +648,14 @@ static s32 IsAtPost(const Vec3f* pos) {
         }
     }
     return false;
+}
+
+static void FindBelow(const Vec3f* min, const Vec3f* max, const Vec3f* normal, s32 isFromFront);
+static s32 IsOnSomething(const Vec3f* at, const Vec3f* normal, f32 gap);
+
+static s32 IsBacked(const Vec3f* pos, const Vec3f* normal) {
+    FindBelow(pos, pos, normal, true);
+    return IsOnSomething(pos, normal, 1.5f);
 }
 
 static s32 FindWall(PlayState* play, Vec3f* from, Vec3f* to, Vec3f* hit, CollisionPoly** poly, s32* bgId, s32 isShot) {
@@ -504,6 +743,8 @@ s32 Surface_LineTest(PlayState* play, Vec3f* from, Vec3f* to, Vec3f* hit, Collis
     *bgId = BGCHECK_SCENE;
     *hit = *from;
     AddAlong(hit, &dir, seen);
+    // Blood on a fence would also hang between the bars, and the back of a wall can't be seen at all.
+    *isDrawn = !sIsFoundBack && (!sIsFoundCutout || IsBacked(hit, &normal));
     return true;
 }
 
@@ -578,22 +819,25 @@ s32 Surface_IsSeenBetween(PlayState* play, const Vec3f* from, const Vec3f* to) {
 static s16 sBelow[MAX_NEAR]; // What a stain could be on
 static s32 sBelowCount;
 
-static void FindBelow(const Vec3f* min, const Vec3f* max, const Vec3f* normal) {
+static void FindBelow(const Vec3f* min, const Vec3f* max, const Vec3f* normal, s32 isFromFront) {
+    Vec3f low = { min->x - BACKING, min->y - BACKING, min->z - BACKING };
+    Vec3f high = { max->x + BACKING, max->y + BACKING, max->z + BACKING };
     s32 i;
 
     sBelowCount = 0;
     for (i = 0; (i < sCount) && (sBelowCount < MAX_NEAR); i++) {
-        if (((i % BOX_TRIANGLES) == 0) && !Touches(&sBoxes[i / BOX_TRIANGLES], min, max)) {
+        if (((i % BOX_TRIANGLES) == 0) && !Touches(&sBoxes[i / BOX_TRIANGLES], &low, &high)) {
             i += BOX_TRIANGLES - 1;
             continue;
         }
-        if (!sTriangles[i].isClear && (fabsf(Dot(&sNormals[i], normal)) > 0.8f)) {
+        if ((!sTriangles[i].isClear || (sTriangles[i].cutout != 0)) && (fabsf(Dot(&sNormals[i], normal)) > 0.8f) &&
+            (!isFromFront || !sTriangles[i].isOneSided || (Dot(&sNormals[i], normal) > 0.0f))) {
             const Triangle* triangle = &sTriangles[i];
             s32 k;
 
             for (k = 0; k < 3; k++) {
-                if ((MIN(MIN(triangle->pos[0][k], triangle->pos[1][k]), triangle->pos[2][k]) > (&max->x)[k]) ||
-                    (MAX(MAX(triangle->pos[0][k], triangle->pos[1][k]), triangle->pos[2][k]) < (&min->x)[k])) {
+                if ((MIN(MIN(triangle->pos[0][k], triangle->pos[1][k]), triangle->pos[2][k]) > ((&max->x)[k] + BACKING)) ||
+                    (MAX(MAX(triangle->pos[0][k], triangle->pos[1][k]), triangle->pos[2][k]) < ((&min->x)[k] - BACKING))) {
                     break;
                 }
             }
@@ -604,8 +848,60 @@ static void FindBelow(const Vec3f* min, const Vec3f* max, const Vec3f* normal) {
     }
 }
 
+// Whether there isn't a hole in its picture at this point
+static s32 IsSolidAt(const Triangle* triangle, const Vec3f* n, const Vec3f* pos) {
+    const Cutout* cutout = &sCutouts[triangle->cutout - 1];
+    const Tile* tile = &cutout->tile;
+    f32 part[3]; // How close to each corner
+    f32 total = 0.0f;
+    s32 at[2];
+    s32 i;
+    s32 k;
+
+    if (triangle->cutout < 0) {
+        return false;
+    }
+    for (i = 0; i < 3; i++) {
+        const s16* from = triangle->pos[i];
+        const s16* to = triangle->pos[(i + 1) % 3];
+        f32 ex = to[0] - from[0];
+        f32 ey = to[1] - from[1];
+        f32 ez = to[2] - from[2];
+        f32 px = pos->x - from[0];
+        f32 py = pos->y - from[1];
+        f32 pz = pos->z - from[2];
+        f32 side = (((ey * pz) - (ez * py)) * n->x) + (((ez * px) - (ex * pz)) * n->y) + (((ex * py) - (ey * px)) * n->z);
+
+        part[(i + 2) % 3] = MAX(side, 0.0f);
+        total += MAX(side, 0.0f);
+    }
+    if (total < 0.01f) {
+        return false;
+    }
+    for (k = 0; k < 2; k++) {
+        f32 value = ((cutout->at[0][k] * part[0]) + (cutout->at[1][k] * part[1]) + (cutout->at[2][k] * part[2])) / total;
+
+        at[k] = (s32)value - (value < 0.0f);
+        if ((tile->mode[k] & G_TX_CLAMP) || (tile->mask[k] == 0)) {
+            at[k] = CLAMP(at[k], 0, tile->length[k] - 1);
+        }
+        if (tile->mask[k] != 0) {
+            s32 size = 1 << tile->mask[k];
+
+            if ((tile->mode[k] & G_TX_MIRROR) && (at[k] & size)) {
+                at[k] = ~at[k];
+            }
+            at[k] &= size - 1;
+        }
+    }
+    return IsSolidTexel(tile, cutout->data, cutout->colors, at[0], at[1]);
+}
+
 // Something can stick out through a stain a bit, but there can hardly be any air below it.
+// A hole in a picture needs something right behind it.
 static s32 IsOnSomething(const Vec3f* at, const Vec3f* normal, f32 gap) {
+    s32 isOnCutout = false;
+    s32 isBacked = false;
     s32 i;
 
     for (i = 0; i < sBelowCount; i++) {
@@ -621,11 +917,20 @@ static s32 IsOnSomething(const Vec3f* at, const Vec3f* normal, f32 gap) {
         if (Dot(n, normal) < 0.0f) {
             above = -above;
         }
-        if ((above < gap) && (above > (-2.0f * gap) - 1.0f) && IsWithin(triangle, n, at, 0.7f)) {
-            return true;
+        if ((above > (gap + BACKING)) || (above < ((-2.0f * gap) - 1.0f - BACKING)) || !IsWithin(triangle, n, at, 0.7f)) {
+            continue;
+        }
+        if (triangle->cutout == 0) {
+            isBacked = true;
+        }
+        if ((above < gap) && (above > (-2.0f * gap) - 1.0f)) {
+            if ((triangle->cutout == 0) || IsSolidAt(triangle, n, at)) {
+                return true;
+            }
+            isOnCutout = true;
         }
     }
-    return false;
+    return isOnCutout && isBacked;
 }
 
 // What is left of a stain when a part of what it was on is gone: the largest part of it that has something below it.
@@ -680,7 +985,7 @@ f32 Surface_CropStain(PlayState* play, const Vec3f corners[4], f32 left[2][2]) {
         normal.y = -normal.y;
         normal.z = -normal.z;
     }
-    FindBelow(&min, &max, &normal);
+    FindBelow(&min, &max, &normal, false);
     for (i = 0; i <= CROP_STEPS; i++) {
         for (k = 0; k <= CROP_STEPS; k++) {
             f32 u = (f32)i / CROP_STEPS;
@@ -742,7 +1047,7 @@ s32 Surface_FitStain(PlayState* play, Vec3f* pos, Vec3f* normal, Vec3f* down, f3
     max.x = pos->x + room;
     max.y = pos->y + room;
     max.z = pos->z + room;
-    FindBelow(&min, &max, normal);
+    FindBelow(&min, &max, normal, true);
     side.x = (normal->y * down->z) - (normal->z * down->y);
     side.y = (normal->z * down->x) - (normal->x * down->z);
     side.z = (normal->x * down->y) - (normal->y * down->x);
