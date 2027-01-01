@@ -375,6 +375,9 @@ static s32 LieDown(PlayState* play, Actor* actor, Body* body) {
     data->bodyIndex = (body - sBodies) + 1;
     data->lastHitFrame = data->lastBloodFrame = data->lastPieceFrame = data->headFrame = data->bodyFrame = 0;
     data->drawnPieces = 0;
+    data->lieOwner = data->lieTouch = data->lieStill = 0;
+    data->lieIsSent = data->lieArePiecesSent = data->lieIsWatched = false;
+    data->lieAsked = data->lieWait = data->lieSever[0] = data->lieSever[1] = 0;
     if (body->isFalling) {
         // The area was left while he was still falling, so let him fall again.
         data->isRagdoll = false;
@@ -490,6 +493,10 @@ static void PlaceMissing(PlayState* play, s32 liveCount) {
         return;
     }
     if (body->isSent) {
+        if (Wanted_HasGuard(play, &body->key.pos)) {
+            body->isUsed = false; // Another player has already told about him.
+            return;
+        }
         if (!Wanted_LoadGuardModel(play)) {
             if (++body->tries > 40) {
                 body->tries = 0;
@@ -626,15 +633,14 @@ static void LearnBody(PlayState* play, Body* news) {
     s32 i;
 
     // The link takes care of those who are here.
-    if ((news->jointCount > MAX_JOINTS) || (!news->isSent && IsPresent(play, &news->key))) {
+    if ((news->jointCount > MAX_JOINTS) || IsPresent(play, &news->key)) {
         return;
     }
     if (!news->isSent) {
         body = FindBody(&news->key);
     } else {
         for (i = 0; i < MAX_BODIES; i++) {
-            if (sBodies[i].isUsed && sBodies[i].isSent && IsSamePlace(&sBodies[i].key, &news->key) &&
-                (sBodies[i].time == news->time)) {
+            if (sBodies[i].isUsed && sBodies[i].isSent && IsSamePlace(&sBodies[i].key, &news->key)) {
                 body = &sBodies[i];
             }
         }

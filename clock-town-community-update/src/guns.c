@@ -125,7 +125,7 @@ typedef struct {
     u8 gun;
     u8 isNew;
     u8 passed; // How many people it went through
-    u8 isTheirs; // Fired in the other game, so here it only looks like it hits someone
+    u8 isTheirs; // Fired in the other game, so here it only looks like it hits someone. The player, plus 1
     Actor* last;
 } Bullet;
 
@@ -175,6 +175,7 @@ static s32 sIsSceneBurning; // The flamethrower is used in an execution.
 static MtxF sBackMtx;
 static s32 sHasBackMtx;
 static Actor* sTraceIgnored;
+static Actor* sTraceShooter; // Another player. It starts inside of them when they are a bit further along over there.
 static s16 sAimYaw;
 static s16 sAimPitch;
 static f32 sRestYaw;
@@ -962,7 +963,8 @@ static f32 Trace(PlayState* play, Player* player, Vec3f* from, Vec3f* dir, f32 l
             continue;
         }
         actor = col->actor;
-        if ((actor == NULL) || (actor == &player->actor) || (actor == sTraceIgnored) || (actor->update == NULL) ||
+        if ((actor == NULL) || (actor == &player->actor) || (actor == sTraceIgnored) ||
+            (actor == sTraceShooter) || (actor->update == NULL) ||
             ((driver != NULL) && (actor == &driver->actor))) {
             continue;
         }
@@ -1151,8 +1153,11 @@ static void UpdateBullets(PlayState* play, Player* player) {
         bullet->life--;
         bullet->prev = bullet->pos;
         sTraceIgnored = bullet->last;
+        if (bullet->isTheirs && (Link_GetFriend(bullet->isTheirs - 1) != NULL)) {
+            sTraceShooter = &Link_GetFriend(bullet->isTheirs - 1)->actor;
+        }
         dist = Trace(play, player, &bullet->pos, &bullet->dir, BULLET_SPEED, &hit, &isWall);
-        sTraceIgnored = NULL;
+        sTraceIgnored = sTraceShooter = NULL;
         isCorpse = Corpse_Trace(play, &bullet->pos, &bullet->dir, &dist, &hit);
         if (isCorpse) {
             hit.pos = Along(&bullet->pos, &bullet->dir, dist);
@@ -1186,7 +1191,7 @@ static void UpdateBullets(PlayState* play, Player* player) {
             back.y = -bullet->dir.y;
             back.z = -bullet->dir.z;
             Destruction_BulletHit(play, &hit.pos, &bullet->dir, sTracePoly, sTraceBgId, bullet->gun == GUN_SHOTGUN,
-                                  bullet->gun == GUN_REVOLVER);
+                                  bullet->gun == GUN_REVOLVER, bullet->isTheirs);
             hit.pos = Along(&hit.pos, &back, 2.0f);
             AddSparks(&hit.pos, &back, (bullet->gun == GUN_REVOLVER) ? 16 : (bullet->gun == GUN_SHOTGUN) ? 3 : 6,
                       (bullet->gun == GUN_REVOLVER) ? 13.0f : 7.0f);
@@ -1678,7 +1683,7 @@ static void AddBullets(Vec3f* start, s16 yaw, s16 pitch, f32 spread, s32 gun, u3
         bullet->gun = gun;
         bullet->isNew = true;
         bullet->passed = 0;
-        bullet->isTheirs = Link_IsReplaying();
+        bullet->isTheirs = Link_IsReplaying() ? (gLinkPeer + 1) : 0;
         bullet->last = NULL;
     }
     Rand_Seed(saved);

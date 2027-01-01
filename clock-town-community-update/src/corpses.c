@@ -212,6 +212,7 @@ static void Push(PlayState* play, Actor* actor, NpcData* data, Vec3f* point, Vec
     f32 speed = sqrtf(SQ(move->x) + SQ(move->z));
     s32 i;
 
+    CorpseLink_Touch(data);
     if (data->isCut) {
         for (i = 0; i < 2; i++) {
             data->cutPos[i].x += move->x * 0.7f;
@@ -315,6 +316,7 @@ static void Tell(PlayState* play, Actor* actor, BodyPart part, s32 which, s32 wh
 void Corpse_TellThrow(Actor* actor) {
     u32 words[6];
 
+    CorpseLink_Touch(GetNpcData(actor));
     if (!Link_CanSend()) {
         return;
     }
@@ -327,12 +329,26 @@ void Corpse_TellThrow(Actor* actor) {
     Link_Send(LINK_BODY, words, 6);
 }
 
+// Nothing is left of him. A bullet doesn't shake the ground like a kick does.
+static void TellSmash(Actor* actor, s32 isShot) {
+    u32 words[6];
+
+    if (!Link_CanSend()) {
+        return;
+    }
+    words[0] = ((u32)BODY_SMASH << 24) | (0xFF << 16) | isShot;
+    words[1] = Link_GetKey(actor);
+    words[2] = LINK_PACK((s16)actor->world.pos.x, (s16)actor->world.pos.y);
+    words[3] = LINK_PACK((s16)actor->world.pos.z, 0);
+    words[4] = words[5] = 0;
+    Link_Send(LINK_BODY, words, 6);
+}
+
 s32 Corpse_Smash(PlayState* play, Actor* actor) {
     static const Vec3f sNone = { 0.0f, 0.0f, 0.0f };
     s32 isPlayer = Vest_GetBody(actor) != NULL;
     NpcData* data;
     Vec3f points[BODY_POINTS];
-    u32 words[6];
 
     if (!isPlayer && (actor->category != ACTORCAT_NPC)) {
         return false;
@@ -347,13 +363,8 @@ s32 Corpse_Smash(PlayState* play, Actor* actor) {
     if (isPlayer) {
         data->linkSeed = Rand_Next() | 0x10000;
         Tell(play, actor, BODY_SEVER, 0, SEVER_ALL, &sNone, data->linkSeed);
-    } else if (Link_CanSend()) {
-        words[0] = ((u32)BODY_SMASH << 24) | (0xFF << 16);
-        words[1] = Link_GetKey(actor);
-        words[2] = LINK_PACK((s16)actor->world.pos.x, (s16)actor->world.pos.y);
-        words[3] = LINK_PACK((s16)actor->world.pos.z, 0);
-        words[4] = words[5] = 0;
-        Link_Send(LINK_BODY, words, 6);
+    } else {
+        TellSmash(actor, false);
     }
     return true;
 }
@@ -457,6 +468,7 @@ void Corpse_OnLink(PlayState* play, u32* words) {
             actor->world.pos.x = LINK_HIGH(words[2]);
             actor->world.pos.y = LINK_LOW(words[2]);
             actor->world.pos.z = LINK_HIGH(words[3]);
+            CorpseLink_Touch(data);
             Reactions_ThrowBody(play, actor, LINK_LOW(words[3]), CLAMP(Link_Float(words[4]), 0.0f, 20.0f),
                                 CLAMP(Link_Float(words[5]), -20.0f, 20.0f));
             if (what > 0) {
@@ -481,7 +493,9 @@ void Corpse_OnLink(PlayState* play, u32* words) {
             }
             TearApart(actor, data);
             data->linkSever = data->severRequest; // It isn't sent back.
-            Brawl_ShowImpact(play, actor, &actor->world.pos, true);
+            if (!what) {
+                Brawl_ShowImpact(play, actor, &actor->world.pos, true);
+            }
         }
         return;
     }
@@ -551,6 +565,8 @@ void Corpse_Shoot(PlayState* play, GunHit* hit) {
         if (isPlayer) {
             data->linkSeed = Rand_Next() | 0x10000;
             Tell(play, actor, BODY_SEVER, 0, SEVER_ALL, &move, data->linkSeed);
+        } else if (!IsBomber(data)) {
+            TellSmash(actor, true);
         }
         return;
     }
@@ -666,10 +682,12 @@ void Corpse_UpdateBomber(PlayState* play, Actor* actor, NpcData* data) {
     Actor_MoveWithGravity(actor);
     Actor_UpdateBgCheckInfo(play, actor, 26.0f, 12.0f, 0.0f, UPDBGCHECKINFO_FLAG_1 | UPDBGCHECKINFO_FLAG_4);
     if (actor->floorHeight <= BGCHECK_Y_MIN) {
-        actor->world.pos = actor->prevPos;
-        actor->speed = actor->velocity.y = 0.0f;
-        data->isPushed = false;
-        return;
+        Npc_StayInLevel(play, actor, &actor->prevPos);
+        actor->speed = 0.0f;
+        if (actor->floorHeight <= BGCHECK_Y_MIN) {
+            data->isPushed = false;
+            return;
+        }
     }
     actor->shape.rot.x = -0x4000 + (s16)(fabsf(Corpse_GetTwitch(data)) * 0x700);
     Math_StepToF(&data->twitch, 0.0f, 0.08f);

@@ -5,6 +5,7 @@
 #include "global.h"
 
 #define MAX_PIECES 10
+#define FALL_AWAY 500.0f // How far something falls when there is no ground, before it is gone
 
 typedef enum {
     NPC_STATE_NORMAL, // Behaves like in the original game
@@ -69,6 +70,7 @@ typedef struct {
     f32 radius; // Of the wound
     Vec3f dir;  // From the body to the piece, when it came off
     f32 damage; // From bullets. At 1 nothing is left of it.
+    u8 isToppling; // Came down, and still has to end up flat on the ground
 } SeveredPiece;
 
 // What to put back when an NPC has calmed down.
@@ -227,6 +229,20 @@ typedef struct {
     s32 linkDamage;
     u32 linkSeed;
 
+    // Where he lies, see corpse_link.c
+    u8 lieOwner; // The player who decides, plus 1. 0 if nobody does yet
+    u8 lieTouch; // How often someone moved him
+    u8 lieStill;
+    u8 lieIsSent;
+    u8 lieArePiecesSent; // And how long ago, until they have been sent again
+    u8 lieAsked;
+    u8 lieWait; // For where the pieces lie in the game of the owner, after they moved here
+    u32 lieSever[2]; // Limbs that came off in another game, and still have to here
+    u8 lieIsGone;    // Everyone knows that there is nothing left of him.
+    u8 lieIsWatched; // The next two are known.
+    Vec3f liePos;
+    Vec3s lieRot;
+
     // Only used by decapitated Bombers.
     u8 isHeadGone;
     f32 headDamage;
@@ -265,6 +281,9 @@ s32 Npc_Silence(Player* player, Actor* actor);
 void Npc_UpdateSilenced(PlayState* play, Player* player);
 void HideNpc(PlayState* play, Player* player, Actor* actor);
 s32 IsPerson(Actor* actor);
+// For someone who has just been moved to where there is no ground at all, which may be because a wall pushed him there. He
+// goes back, but still falls down to whatever he was above.
+void Npc_StayInLevel(PlayState* play, Actor* actor, const Vec3f* prevPos);
 void DefeatNpc(PlayState* play, Player* player, Actor* actor);
 s32 IsAttackable(Actor* actor, Player* player);
 CutsceneEntry* CutsceneManager_GetCutsceneEntryImpl(s16 csId); // Of the game itself
@@ -308,7 +327,8 @@ void Destruction_Reset(void);
 void Destruction_Forget(u32 time);
 void Destruction_ForgetAll(void);
 s32 Destruction_GetTreeLength(Actor* actor); // 0 if it isn't a tree
-void Destruction_BulletHit(PlayState* play, Vec3f* pos, Vec3f* dir, CollisionPoly* poly, s32 bgId, s32 isShotgun, s32 isHeavy);
+void Destruction_BulletHit(PlayState* play, Vec3f* pos, Vec3f* dir, CollisionPoly* poly, s32 bgId, s32 isShotgun, s32 isHeavy,
+                           s32 isTheirs);
 void Destruction_ClearSoot(PlayState* play, Vec3f* pos, f32 radius);
 void Destruction_DropSoot(s32 scene, Vec3f* pos, f32 radius);
 void Destruction_Scorch(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 radius);
@@ -389,6 +409,9 @@ void Sprout_Reset(void);
 Actor* Sprout_FindTarget(PlayState* play, Player* player, f32* distSq);
 void Reactions_Scare(PlayState* play, Player* player, Vec3f* pos);
 void Dismember_AfterLimbDrawn(void);
+void LimbSkip_Begin(void);
+void LimbSkip_Mark(Gfx* gfx, s32 limb);
+void LimbSkip_Finish(PlayState* play, Gfx* start, Gfx* end, const u32* isHidden);
 
 s32 Grab_IsActive(void);
 s32 Grab_IsVictim(Actor* actor);
@@ -479,6 +502,7 @@ void FreezeFrames_OnImpact(PlayState* play, Actor* actor);
 s32 FreezeFrames_OnStrike(PlayState* play, Actor* actor, s32 frames); // Exactly this long and at once, without a sound
 s32 Corpse_Smash(PlayState* play, Actor* actor); // To pieces. False if there is no whole body.
 void Guard_ThrowRagdoll(Actor* actor, const Vec3f* shift, const Vec3f* velocity);
+void Guard_StopRagdoll(Actor* actor); // He stays as he is now.
 void Guard_Reset(void);
 
 // The wanted level
@@ -500,6 +524,8 @@ void Wanted_Provoke(void);
 s32 LoadObject(PlayState* play, s16 objectId);
 s32 Wanted_LoadGuardModel(PlayState* play);
 Actor* Wanted_SpawnGuard(PlayState* play, Vec3f* pos, s16 yaw);
+void Wanted_TellGuard(Actor* actor);
+s32 Wanted_HasGuard(PlayState* play, const Vec3f* home);
 void Wanted_SetPaused(s32 isPaused);
 
 // Tanks and helicopters
@@ -558,6 +584,8 @@ void Execution_Reset(void);
 
 // Kicking heads, eating bodies and what comes after
 s32 Feral_IsActive(void);
+Gfx* FolkDress_Make(PlayState* play, s16 objectId, u8* object, s32 id, s16 step, f32 stride, f32 shift);
+void FolkHands_Apply(s16 objectId, u8* object, f32 pictureScale);
 void FolkTextures_Apply(s16 objectId, u8* object);
 void* FolkTextures_GetEyes(s16 objectId, u16 offset);
 void Feral_PoseKick(Vec3s* joints, s32 frame);

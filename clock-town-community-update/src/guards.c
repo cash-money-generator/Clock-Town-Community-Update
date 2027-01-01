@@ -490,6 +490,14 @@ void Guard_ThrowRagdoll(Actor* actor, const Vec3f* shift, const Vec3f* velocity)
     }
 }
 
+void Guard_StopRagdoll(Actor* actor) {
+    GuardRagdoll* ragdoll = FindRagdoll(actor);
+
+    if (ragdoll != NULL) {
+        ragdoll->owner = NULL;
+    }
+}
+
 s32 Guard_IsFalling(Actor* actor) {
     return FindRagdoll(actor) != NULL;
 }
@@ -730,12 +738,12 @@ static void Move(PlayState* play, Actor* actor, NpcData* data) {
     Actor_UpdateBgCheckInfo(play, actor, 26.0f, 16.0f, 0.0f, UPDBGCHECKINFO_FLAG_1 | UPDBGCHECKINFO_FLAG_4);
     // Never leave the level or go down where there's no way back.
     if ((actor->floorHeight <= BGCHECK_Y_MIN) || ((actor->floorHeight - prev.y) < -80.0f)) {
-        actor->world.pos.x = prev.x;
-        actor->world.pos.z = prev.z;
         data->guardSide = -data->guardSide;
         if (actor->floorHeight <= BGCHECK_Y_MIN) {
-            actor->world.pos.y = prev.y;
-            actor->velocity.y = 0.0f;
+            Npc_StayInLevel(play, actor, &prev);
+        } else {
+            actor->world.pos.x = prev.x;
+            actor->world.pos.z = prev.z;
         }
     }
 }

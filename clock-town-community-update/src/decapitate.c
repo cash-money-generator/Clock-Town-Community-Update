@@ -159,7 +159,7 @@ static void DecapitatedBomber_Draw(Actor* thisx, PlayState* play) {
         Matrix_MultVec3f((Vec3f*)&sZero, &from);
         Matrix_MultVec3f((Vec3f*)&sUp, &dir);
         GetDir(&from, &dir);
-        Flesh_DrawStump(play, thisx, &sDrawnNeckPos, &dir, NECK_RADIUS);
+        Flesh_DrawStump(play, thisx, &sDrawnNeckPos, &dir, NECK_RADIUS, (MAX_PIECES * 2) + 1);
     }
 
     if (!data->headReady) {
@@ -191,7 +191,7 @@ static void DecapitatedBomber_Draw(Actor* thisx, PlayState* play) {
     pos.x = data->severedNeckPos.x + data->headOffset.x;
     pos.y = data->severedNeckPos.y + data->headOffset.y;
     pos.z = data->severedNeckPos.z + data->headOffset.z;
-    Flesh_DrawStump(play, thisx, &pos, &dir, NECK_RADIUS);
+    Flesh_DrawStump(play, thisx, &pos, &dir, NECK_RADIUS, (MAX_PIECES * 2) + 2);
     Matrix_Pop();
 }
 
@@ -209,9 +209,6 @@ static void UpdateHead(PlayState* play, Actor* actor, NpcData* data) {
     prev.y = data->severedNeckPos.y + data->headOffset.y + 20.0f;
     prev.z = data->severedNeckPos.z + data->headOffset.z;
     floorY = BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &prev);
-    if (floorY <= BGCHECK_Y_MIN) {
-        floorY = actor->world.pos.y;
-    }
     floorY += 5.0f;
     prev.y -= 20.0f;
 
@@ -224,12 +221,17 @@ static void UpdateHead(PlayState* play, Actor* actor, NpcData* data) {
     pos.x = data->severedNeckPos.x + data->headOffset.x;
     pos.y = data->severedNeckPos.y + data->headOffset.y;
     pos.z = data->severedNeckPos.z + data->headOffset.z;
-    if (data->headIsKicked && Feral_BounceOffWalls(play, &prev, &pos, &data->headVelocity)) {
+    if (Feral_BounceOffWalls(play, &prev, &pos, &data->headVelocity)) {
         data->headOffset.x = pos.x - data->severedNeckPos.x;
         data->headOffset.y = pos.y - data->severedNeckPos.y;
         data->headOffset.z = pos.z - data->severedNeckPos.z;
     }
 
+    if (pos.y < (actor->world.pos.y - FALL_AWAY)) {
+        data->isHeadGone = true; // There is no ground here.
+        data->headSpinSpeed = 0;
+        return;
+    }
     if ((pos.y <= floorY) && (data->headVelocity.y < 0.0f)) {
         data->headOffset.y = floorY - data->severedNeckPos.y;
         pos.y = floorY;

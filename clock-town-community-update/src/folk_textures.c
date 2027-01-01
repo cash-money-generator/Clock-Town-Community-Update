@@ -1,5 +1,6 @@
 #include "base.h"
 #include "blood_textures.h"
+#include "folk_faces.h"
 
 // The people from Ocarina of Time were only meant to be seen from a distance: most of their clothes are 8 by 8 points of a
 // single color. This gives every part of them two textures: a sharper version of its own one, and a very fine one on top
@@ -59,11 +60,13 @@ static FolkModel sModels[] = {
 #define MATERIAL_COMMANDS 16
 #define MAX_MATERIALS 120
 #define MAX_IMAGES 48
-#define POOL_SIZE 0x14000
+#define POOL_SIZE 0x17000
+#define HALF_TMEM 2048
 
 typedef struct {
     s16 model;
     u16 texture;
+    void* painting; // NULL if it only is a larger version of the old one
     u8* pixels;
     u8 scale;
 } Image;
@@ -280,29 +283,118 @@ static void Enlarge(FolkMaterial* material, s32 scale, u8* pixels) {
     }
 }
 
+// Those that are too small to be made larger
+typedef struct {
+    s16 objectId;
+    u16 texture;
+    u8 kind;
+    u8 skinPoint; // The point of the old picture that has the color of the skin
+    FaceColors colors; // The skin and the hair are those of the old picture.
+    u16 commands[2]; // If only these parts get it, and not everything else with the same picture
+} Painting;
+
+static Painting sPaintings[] = {
+    { OBJECT_CNE, 0x3FC, PAINT_FACE, 126, { .shine = { 0.62f, 0.42f, 0.24f }, .brow = { 0.17f, 0.10f, 0.07f }, .smile = 0.42f } },
+    { OBJECT_CNE, 0x3BC, PAINT_HAIRLINE, 56, { .shine = { 0.62f, 0.42f, 0.24f } } },
+    { OBJECT_CNE, 0x33C, PAINT_HAIR, 0, { .shine = { 0.62f, 0.42f, 0.24f } } },
+    { OBJECT_CNE, 0x23D0, PAINT_FACE, 126, { .shine = { 1.0f, 0.90f, 0.50f }, .brow = { 0.36f, 0.17f, 0.07f }, .smile = 0.05f } },
+    { OBJECT_CNE, 0x24D0, PAINT_HAIRLINE, 56, { .shine = { 1.0f, 0.90f, 0.50f } } },
+    { OBJECT_CNE, 0x37C, PAINT_HAND, 0, { .shine = { 0.80f, 0.20f, 0.20f } }, { 0x1920, 0x1660 } },
+    { OBJECT_BOB, 0x1FC8, PAINT_HAND, 0, { .shine = { 0.72f, 0.10f, 0.16f } }, { 0x4398, 0x3FF0 } },
+    { OBJECT_AHG, 0x780, PAINT_HAND, 48, { .shine = { 1.0f, 0.88f, 0.76f } }, { 0x3860, 0x3488 } },
+    { OBJECT_BOJ, 0x65B0, PAINT_HAND, 8, { .shine = { 1.0f, 0.90f, 0.72f } }, { 0x8B58, 0x8800 } },
+};
+
+static Painting* FindPainting(s16 objectId, u32 texture, u32 command) {
+    s32 i;
+
+    for (i = 0; i < ARRAY_COUNT(sPaintings); i++) {
+        if ((sPaintings[i].objectId == objectId) && (sPaintings[i].texture == texture) &&
+            ((sPaintings[i].commands[0] == 0) || (sPaintings[i].commands[0] == command) || (sPaintings[i].commands[1] == command))) {
+            return &sPaintings[i];
+        }
+    }
+    return NULL;
+}
+
+static void Paint(Painting* painting, FolkMaterial* material, s32 scale, u16* pixels) {
+    s32 width = material->width * scale;
+    s32 height = material->height * scale;
+    // The fine texture on top of it takes this away again.
+    f32 lift = ((width * height * 2) > HALF_TMEM) ? 0.0f : sLift[material->kind];
+    f32 points = (painting->kind == PAINT_FACE) ? scale : (width / 8.0f);
+    f32* skin = sSource[painting->skinPoint];
+    f32* hair = (painting->kind == PAINT_HAIR) ? sAverage : sSource[7];
+    f32 light = (hair[0] < 0.5f) ? 1.55f : 1.0f; // The strands are darker than that, but it was almost black already.
+    s32 x;
+    s32 y;
+    s32 c;
+
+    for (c = 0; c < 3; c++) {
+        painting->colors.skin[c] = skin[c];
+        painting->colors.hair[c] = hair[c] * light;
+    }
+    for (y = 0; y < height; y++) {
+        for (x = 0; x < width; x++) {
+            f32 color[3];
+            s32 rgb[3];
+
+            FolkFaces_Paint(painting->kind, &painting->colors, (x + 0.5f) / points, (y + 0.5f) / points, color);
+            for (c = 0; c < 3; c++) {
+                color[c] += lift * MIN(color[c] * 2.5f, 1.0f);
+                rgb[c] = (s32)((CLAMP(color[c], 0.0f, 1.0f) * 31.0f) + 0.5f);
+            }
+            // The last line of the largest ones is kept black, see MakeCommands.
+            pixels[(y * width) + x] =
+                (((width * height * 2) > HALF_TMEM) && (y == (height - 1))) ? 0 : ((rgb[0] << 11) | (rgb[1] << 6) | (rgb[2] << 1) | 1);
+        }
+    }
+}
+
+// The ears of one of them showed a part of her mouth.
+static void FixEars(u8* object) {
+    s32 i;
+
+    for (i = 0; i < 6; i++) {
+        s16* vertex = (s16*)&object[0x2550 + (i * 0x10)];
+
+        vertex[4] = (s16)(6.5f * 32.0f);
+        vertex[5] = (s16)(14.5f * 32.0f);
+    }
+}
+
 static Image* GetImage(s32 model, u8* object, FolkMaterial* material, u32 texture) {
     s32 size;
     s32 i;
     Image* image;
+    Painting* painting = FindPainting(sModels[model].objectId, texture, material->command);
 
     for (i = 0; i < sImageCount; i++) {
-        if ((sImages[i].model == model) && (sImages[i].texture == texture)) {
+        if ((sImages[i].model == model) && (sImages[i].texture == texture) && (sImages[i].painting == painting)) {
             return &sImages[i];
         }
     }
+    if (sImageCount >= MAX_IMAGES) {
+        return NULL;
+    }
     image = &sImages[sImageCount];
-    image->scale = GetScale(material);
+    image->scale = (painting != NULL) ? (32 / material->width) : GetScale(material);
     size = material->width * material->height * image->scale * image->scale * ((material->fmt == G_IM_FMT_I) ? 1 : 2);
-    if ((sImageCount >= MAX_IMAGES) || ((sPoolUsed + size) > POOL_SIZE)) {
+    if ((sPoolUsed + size) > POOL_SIZE) {
         return NULL;
     }
     image->model = model;
     image->texture = texture;
+    image->painting = painting;
     image->pixels = &sPool[sPoolUsed];
     sPoolUsed += (size + 7) & ~7;
     sImageCount++;
     ReadSource(object, material, texture);
-    Enlarge(material, image->scale, image->pixels);
+    if (painting != NULL) {
+        Paint(painting, material, image->scale, (u16*)image->pixels);
+    } else {
+        Enlarge(material, image->scale, image->pixels);
+    }
     return image;
 }
 
@@ -356,6 +448,14 @@ static s32 MakeCommands(Gfx* gfx, s32 model, u8* object, FolkMaterial* material)
     gDPPipeSync(gfx++);
     gDPSetTile(gfx++, fmt, (bytes == 1) ? G_IM_SIZ_8b : G_IM_SIZ_16b, line, 0, G_TX_RENDERTILE, 0, material->modeT, GetMask(height),
                shift, material->modeS, GetMask(width), shift);
+    if ((width * height * bytes) > HALF_TMEM) {
+        // There is no room for a fine one, so the second texture is a single black point from the last line, which isn't shown.
+        gDPSetTileSize(gfx++, G_TX_RENDERTILE, 0, 0, lastS << 2, (height - 2) << 2);
+        gDPSetTile(gfx++, G_IM_FMT_I, G_IM_SIZ_8b, line, (height - 1) * line, 1, 0, G_TX_CLAMP, 0, 0, G_TX_CLAMP, 0, 0);
+        gDPSetTileSize(gfx++, 1, 0, 0, 0, 0);
+        gSPEndDisplayList(gfx++);
+        return true;
+    }
     gDPSetTileSize(gfx++, G_TX_RENDERTILE, 0, 0, lastS << 2, lastT << 2);
 
     gDPSetTextureImage(gfx++, G_IM_FMT_I, G_IM_SIZ_16b, 1, sFine[material->kind]);
@@ -429,6 +529,10 @@ void FolkTextures_Apply(s16 objectId, u8* object) {
             return;
         }
     }
+    if (objectId == OBJECT_CNE) {
+        FixEars(object);
+    }
+    FolkHands_Apply(objectId, object, ((objectId == OBJECT_BOB) || (objectId == OBJECT_AHG)) ? 2.0f : 1.0f);
     for (i = 0; i < model->materialCount; i++) {
         Gfx* gfx = (Gfx*)&object[model->materials[i].command];
         s32 j;

@@ -6,7 +6,7 @@
 #include "recompconfig.h"
 
 #define MAX_QUEUE 6144 // words
-#define MAX_LATER 24
+#define MAX_LATER 64 // Everyone who lies in a big area
 #define LATER_TICKS 60
 #define MAX_SHOW 864
 #define SPLATS_PER_EVENT 11
@@ -472,6 +472,7 @@ static void StartTelling(PlayState* play, s32 peer) {
             Destruction_StartOver();
             TreeFire_ForgetAll();
         }
+        CorpseLink_Join(play);
         MarkAll(0xFF, 0);
     }
 }
@@ -764,6 +765,9 @@ static void SendPeople(PlayState* play, Player* player) {
                      ((data->severRequest != SEVER_NONE) && (data->linkSever == SEVER_NONE)) ||
                      // Back to his post
                      ((data->linkPhase == PHASE_FIGHT) && (phase == PHASE_NORMAL) && !data->isTheirs);
+            if ((phase == PHASE_DEAD) && (data->linkPhase != PHASE_DEAD) && (data->lieOwner == 0)) {
+                data->lieOwner = sUs + 1;
+            }
             if (phase != data->linkPhase) {
                 // Whoever starts a fight or knocks someone down is the one who decides what happens next.
                 data->isTheirs = false;
@@ -824,6 +828,9 @@ static s32 ApplyPerson(PlayState* play, Player* player, u32* words, s32 size) {
     }
     data = GetNpcData(actor);
     ours = GetPhase(actor, data);
+    if (theirs == PHASE_DEAD) {
+        CorpseLink_OnDeath(play, data, ours >= PHASE_DEAD);
+    }
     data->damageTaken = MAX(data->damageTaken, (s32)words[PERSON_DAMAGE]);
     if (theirs >= PHASE_DOWNED) {
         data->wasHit = true;
@@ -992,6 +999,35 @@ static void UpdatePuppets(PlayState* play) {
     }
 }
 
+static void TellAbout(Actor* actor, NpcData* data, Phase phase) {
+    if (data->isSent) {
+        Wanted_TellGuard(actor); // Nobody would be there otherwise
+    }
+    if (phase < PHASE_DOWNED) {
+        return;
+    }
+    if (data->isHalved && (data->severRequest == SEVER_NONE)) {
+        data->severRequest = SEVER_HALF; // Only for the message
+        SendPerson(actor, data, phase);
+        data->severRequest = SEVER_NONE;
+    } else {
+        SendPerson(actor, data, phase);
+    }
+}
+
+// For someone who didn't get that he is dead
+void Link_TellPerson(Actor* actor, s32 peer) {
+    NpcData* data = GetNpcData(actor);
+    Phase phase = GetPhase(actor, data);
+    s32 saved = sTarget;
+
+    if (phase >= PHASE_DOWNED) {
+        sTarget = peer + 1;
+        TellAbout(actor, data, phase);
+        sTarget = saved;
+    }
+}
+
 // Tells about everyone who is already lying here when the other one walks in.
 static void SendEveryone(PlayState* play) {
     Actor* actor;
@@ -1003,14 +1039,9 @@ static void SendEveryone(PlayState* play) {
                 NpcData* data = GetNpcData(actor);
                 Phase phase = GetPhase(actor, data);
 
-                if (phase >= PHASE_DOWNED) {
-                    if (data->isHalved && (data->severRequest == SEVER_NONE)) {
-                        data->severRequest = SEVER_HALF; // Only for the message
-                        SendPerson(actor, data, phase);
-                        data->severRequest = SEVER_NONE;
-                    } else {
-                        SendPerson(actor, data, phase);
-                    }
+                CorpseLink_TellAgain(data);
+                if ((phase >= PHASE_DOWNED) || (data->isSent && (phase == PHASE_FIGHT) && !data->isTheirs)) {
+                    TellAbout(actor, data, phase);
                 }
                 MarkPerson(actor, data);
             }
@@ -1248,6 +1279,7 @@ RECOMP_EXPORT void AttackNpcs_LinkUpdate(PlayState* play) {
     SendSplats();
     if (isAnyoneOld) {
         SendPeople(play, player);
+        CorpseLink_Update(play);
     }
     for (i = 0; i < LINK_PEERS; i++) {
         if (IsHere(i) && (sHereTicks[i] == 1)) {
@@ -1347,6 +1379,9 @@ RECOMP_EXPORT void AttackNpcs_LinkGive(PlayState* play, u32* words, s32 size, s3
             pos.x = Link_Float(words[0]);
             pos.y = Link_Float(words[1]);
             pos.z = Link_Float(words[2]);
+            if (Wanted_HasGuard(play, &pos)) {
+                break;
+            }
             actor = Wanted_SpawnGuard(play, &pos, (s16)words[3]);
             if (actor != NULL) {
                 NpcData* data = GetNpcData(actor);
@@ -1379,6 +1414,14 @@ RECOMP_EXPORT void AttackNpcs_LinkGive(PlayState* play, u32* words, s32 size, s3
             break;
         case LINK_BREAK:
             Destruction_OnBreak(play, words);
+            break;
+        case LINK_HOLE:
+            if (size == 9) {
+                Destruction_OnHole(play, words);
+            }
+            break;
+        case LINK_LIE:
+            CorpseLink_OnLink(play, words, size);
             break;
         case LINK_SPROUT_HIT:
             sIsReplaying = false; // It's ours, so whatever comes of it is passed on.

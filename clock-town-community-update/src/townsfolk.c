@@ -16,6 +16,7 @@ typedef struct EnDoor EnDoor;
 #define TALK_TEXT_ID 0x10B9 // The one that the unused woman has. It doesn't exist, so nothing in the game reacts to it.
 #define PLACE_TRIES 40
 #define LOOK_AHEAD 36.0f
+#define HIP_SHIFT 170.0f // How far their hips go to the side when they stand on one leg
 
 typedef struct {
     s16 objectId;
@@ -54,6 +55,7 @@ static Look sLooks[] = {
 typedef struct {
     u16 animation; // 0 when there are no more
     u8 swing;      // Of the arms while walking, in percent
+    u8 speed;      // In percent, or 0 for the normal one
 } Pose;
 
 // Most of these don't move at all, so they are only what the real movement is added to: see Townsfolk_OverrideLimb.
@@ -66,11 +68,11 @@ typedef struct {
 } Moves;
 
 static Moves sMoves[] = {
-    // Women: arms folded, hands together, at their sides
+    // Women: arms folded, hands together, at their sides. When they talk: waving their hands, whispering behind one of them
     { OBJECT_OS_ANIME,
       { { 0x17D8, 15 }, { 0x7D0, 15 }, { 0xB4, 100 }, { 0xB4, 100 } },
-      { { 0x1D44, 0 }, { 0x7D0, 0 }, { 0x228, 0 }, { 0x170, 0 }, { 0xB4, 0 }, { 0x1EE0, 0 } },
-      { { 0x718, 0 }, { 0x7D0, 0 }, { 0x228, 0 }, { 0x718, 0 } },
+      { { 0x1D44, 0 }, { 0x7D0, 0 }, { 0x25E4, 0 }, { 0x170, 0 }, { 0xB4, 0 }, { 0x1EE0, 0 } },
+      { { 0x718, 0 }, { 0x1458, 0, 60 }, { 0x1C9C, 0 }, { 0x228, 0 } },
       { 0x2C80, 0 } },
     // Men (0x1C38 is a dance): hands on their hips, at their sides, on their chest, looking at the moon with a hand over their eyes
     { OBJECT_BOJ,
@@ -309,6 +311,8 @@ typedef struct {
     f32 panic; // How much they move like someone in danger
     f32 pain;
     f32 shock;
+    f32 shift; // Which leg they stand on, from -1 to 1
+    u8 poseSpeed;
     u32 drawTime;
 } TownsActor;
 
@@ -411,6 +415,7 @@ static void SetPose(PlayState* play, TownsActor* this, s32 group, Pose* pose, f3
     }
     this->group = group;
     this->swing = pose->swing;
+    this->poseSpeed = (pose->speed != 0) ? pose->speed : 100;
     this->poseTime = 60 + (s32)(Rand_ZeroOne() * 110.0f);
     if ((this->pose == pose->animation) && (morphFrames != 0.0f)) {
         return;
@@ -727,7 +732,7 @@ static void UpdateAnimation(PlayState* play, TownsActor* this) {
     Math_StepToF(&this->calm, 1.0f, 0.05f);
     Math_StepToF(&this->talking, ((this->state == MOVE_TALK) || (group == POSES_TALK)) ? 1.0f : 0.0f, 0.1f);
     if (!isWalking) {
-        rate = 1.0f;
+        rate = this->poseSpeed * 0.01f;
     } else if (this->isTurning && (this->state == MOVE_WALK)) {
         rate = MAX(rate, 0.6f);
     }
@@ -740,6 +745,9 @@ static void UpdateAnimation(PlayState* play, TownsActor* this) {
         this->step = this->hy.skelAnime.curFrame / 20.0f; // Their legs do move.
     }
     Math_StepToF(&this->sway, isWalking ? rate : 0.0f, 0.1f);
+    // Stands on one leg for a while, then on the other
+    Math_SmoothStepToF(&this->shift, isWalking ? 0.0f : (((this->time + (this->index * 53)) % 260) < 130) ? 1.0f : -1.0f, 0.12f, 0.09f,
+                       0.001f);
     Animate(play, this);
 }
 
@@ -891,18 +899,19 @@ static void AddMovement(TownsActor* this, s32 limbIndex, Vec3s* rot) {
     f32 twist = Math_CosS(step) * walk * (isMan ? 0x200 : 0x380);
     f32 lean = (Math_SinS(step) * walk * 0x160) + (Math_SinS(time * 0x120) * idle * 0x1C0);
     f32 breath = Math_SinS(time * (s32)(0x380 + (walk * 0x280))) * this->calm;
+    f32 hip = (isMan ? 0.0f : this->shift) * this->calm;
     f32 swing = Math_CosS(step) * walk * (this->swing * 0.01f) * 0xC00;
 
     switch (limbIndex) {
         case ENHY_LIMB_TORSO:
             rot->x += (s16)twist;
-            rot->y += (s16)lean;
+            rot->y += (s16)(lean + (hip * 0x2C0));
             rot->z += (s16)((breath * 0x90) + (Math_SinS(time * 0x700) * talk * 0xA0));
             break;
         case ENHY_LIMB_HEAD:
             // Stays level
             rot->x -= (s16)twist;
-            rot->y -= (s16)(lean * 0.8f);
+            rot->y -= (s16)((lean * 0.8f) + (hip * 0x380));
             rot->z -= (s16)((breath * 0x60) + (MAX(Math_SinS(time * 0x900), 0.0f) * talk * 0x300));
             break;
         case ENHY_LIMB_LEFT_UPPER_ARM:
@@ -990,10 +999,34 @@ static void AddPanic(TownsActor* this, NpcData* data, s32 limbIndex, Vec3s* rot)
     }
 }
 
+// Only for those who still are in one piece, since the rest of the mod cuts up the original model.
+static Gfx* MakeDress(PlayState* play, TownsActor* this, NpcData* data) {
+    Look* look = &sLooks[sPeople[this->index].look];
+    Actor* actor = &this->hy.actor;
+    s32 isRunning = this->calm <= 0.0f;
+    u8* object = GetObject(play, look->objectId);
+
+    if (look->isMan || (object == NULL) || data->defeated || data->isRagdoll || data->isHalved || data->isEaten ||
+        (data->pieceCount != 0) || (data->severRequest != 0) || (data->state == NPC_STATE_DOWNED) || (actor->projectedPos.z < 0.0f) ||
+        (actor->projectedPos.z > 1200.0f)) {
+        return NULL;
+    }
+    return FolkDress_Make(play, look->objectId, object, this->index, isRunning ? data->hopPhase : (s16)(s32)(this->step * 0x10000),
+                          isRunning ? (this->panic * 1500.0f) : (this->sway * look->speed * 900.0f),
+                          isRunning ? 0.0f : (this->shift * HIP_SHIFT));
+}
+
 static s32 Townsfolk_OverrideLimb(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot, Actor* thisx) {
     TownsActor* this = (TownsActor*)thisx;
     EnHy* hy = &this->hy;
 
+    if ((limbIndex == ENHY_LIMB_PELVIS) && (*dList != NULL)) {
+        Gfx* dress = MakeDress(play, this, GetNpcData(thisx));
+
+        if (dress != NULL) {
+            *dList = dress;
+        }
+    }
     if (limbIndex == ENHY_LIMB_HEAD) {
         *dList = (Gfx*)(0x06000000 | sLooks[sPeople[this->index].look].head);
         rot->x += hy->headRot.y;
@@ -1057,10 +1090,11 @@ static void Townsfolk_ActorDraw(Actor* thisx, PlayState* play) {
 
         Matrix_Translate(0.0f, (1.0f + Math_CosS(step * 2)) * 45.0f * this->sway, 0.0f, MTXMODE_APPLY);
         Matrix_RotateZS(Math_SinS(step) * 0x120 * this->sway, MTXMODE_APPLY);
-    } else if (this->sway > 0.0f) {
+    } else {
         // Their own animation hardly moves, so they would float along. This lets them walk under their dresses.
         s16 step = (s32)(this->step * 0x10000);
 
+        Matrix_Translate(this->shift * HIP_SHIFT, fabsf(this->shift) * -25.0f, 0.0f, MTXMODE_APPLY);
         Matrix_Translate(0.0f, (1.0f - Math_CosS(step * 2)) * 60.0f * this->sway, 0.0f, MTXMODE_APPLY);
         Matrix_RotateZS(Math_SinS(step) * 0x200 * this->sway, MTXMODE_APPLY);
         Matrix_RotateYS(Math_CosS(step) * 0x300 * this->sway, MTXMODE_APPLY);

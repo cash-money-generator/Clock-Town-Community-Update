@@ -79,6 +79,7 @@ typedef struct {
     f32 yawSpeed;
     f32 rotor; // 0 to 1, how fast it turns
     f32 rotorAngle;
+    Vec3f safePos; // Where it last stood on something
 } Vehicle;
 
 typedef struct {
@@ -358,6 +359,7 @@ static void SpawnVehicle(PlayState* play, Player* player, s32 type, Vec3f* pos, 
         sVehicle.floorY = pos->y;
     }
     sVehicle.pos.y = sVehicle.floorY;
+    sVehicle.safePos = (poly != NULL) ? sVehicle.pos : player->actor.world.pos;
     sVehicle.floorPoly = poly;
     sVehicle.floorBgId = bgId;
     sVehicle.onGround = true;
@@ -676,6 +678,28 @@ static void CollideWithWalls(PlayState* play, Actor* actor, Vec3f* prevCenter) {
     sVehicle.floorBgId = bgId;
 }
 
+// There's nothing below the edge of the level, so it would fall forever, with everyone in it.
+static void StayInLevel(PlayState* play, Actor* actor) {
+    CollisionPoly* poly = NULL;
+    s32 bgId;
+    s32 isRiderless = sVehicle.body.riderless;
+
+    if (GetFloor(play, actor, sVehicle.pos.x, sVehicle.pos.y + 30.0f, sVehicle.pos.z, &poly, &bgId) > BGCHECK_Y_MIN) {
+        if (sVehicle.onGround) {
+            sVehicle.safePos = sVehicle.pos;
+        }
+        return;
+    }
+    if (sVehicle.pos.y > (sVehicle.safePos.y - 400.0f)) {
+        return;
+    }
+    sVehicle.pos = sVehicle.safePos;
+    sVehicle.floorY = sVehicle.safePos.y;
+    sVehicle.onGround = true;
+    VehiclePhysics_Place(&sVehicle.body, &sVehicle.pos, BINANG_TO_RAD(sVehicle.yaw));
+    sVehicle.body.riderless = isRiderless;
+}
+
 #define NEAR_RANGE 300.0f // More than it can reach in one update
 
 static void DriveNear(PlayState* play, Actor* actor, DriveInput* input) {
@@ -704,6 +728,7 @@ static void DriveNear(PlayState* play, Actor* actor, DriveInput* input) {
     sVehicle.pos = center;
     sVehicle.pos.y -= physics->centerY;
     sVehicle.onGround = (body->frontTouches != 0) || (body->rearTouches != 0) || (body->bodyTouches != 0);
+    StayInLevel(play, actor);
     sVehicle.braking = input->brake && (body->speed > 0.5f);
     if ((SQ(body->forward.x) + SQ(body->forward.z)) > 0.05f) {
         s16 yaw = Math_Atan2S_XY(body->forward.z, body->forward.x);

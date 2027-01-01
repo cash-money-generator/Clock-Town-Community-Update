@@ -1273,6 +1273,9 @@ static void ThrowOut(PlayState* play, Player* player, Unit* unit, s32 side, Vec3
         Splatter_Chunks(&chest, 8, 6.0f);
         return;
     }
+    if (Link_CanSend()) {
+        Wanted_TellGuard(guard);
+    }
     data = GetNpcData(guard);
     if (isBurning) {
         Reactions_Ignite(play, guard, true);

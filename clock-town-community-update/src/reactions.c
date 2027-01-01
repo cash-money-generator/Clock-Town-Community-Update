@@ -1394,6 +1394,28 @@ void Reactions_Down(PlayState* play, Actor* actor) {
     Cry(actor, data, CRY_HURT);
 }
 
+void Npc_StayInLevel(PlayState* play, Actor* actor, const Vec3f* prevPos) {
+    CollisionPoly* poly;
+    Vec3f above = *prevPos;
+    f32 floorY;
+
+    above.y += 20.0f;
+    floorY = BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &above);
+    actor->world.pos.x = prevPos->x;
+    actor->world.pos.z = prevPos->z;
+    if (floorY <= BGCHECK_Y_MIN) {
+        actor->world.pos.y = prevPos->y;
+        actor->velocity.y = 0.0f;
+        return;
+    }
+    actor->floorHeight = floorY;
+    if (actor->world.pos.y <= floorY) {
+        actor->world.pos.y = floorY;
+        actor->velocity.y = 0.0f;
+        actor->bgCheckFlags |= BGCHECKFLAG_GROUND;
+    }
+}
+
 static void MoveNpc(PlayState* play, Actor* actor, NpcData* data) {
     Vec3f prevPos = actor->world.pos;
 
@@ -1403,11 +1425,11 @@ static void MoveNpc(PlayState* play, Actor* actor, NpcData* data) {
 
     // Never leave the level or jump off something high.
     if ((actor->floorHeight <= BGCHECK_Y_MIN) || (!data->isFloating && ((actor->floorHeight - prevPos.y) < -80.0f))) {
-        actor->world.pos.x = prevPos.x;
-        actor->world.pos.z = prevPos.z;
         if (actor->floorHeight <= BGCHECK_Y_MIN) {
-            actor->world.pos.y = prevPos.y;
-            actor->velocity.y = 0.0f;
+            Npc_StayInLevel(play, actor, &prevPos);
+        } else {
+            actor->world.pos.x = prevPos.x;
+            actor->world.pos.z = prevPos.z;
         }
         data->runYaw += 0x6000;
     } else if (actor->bgCheckFlags & BGCHECKFLAG_WALL) {

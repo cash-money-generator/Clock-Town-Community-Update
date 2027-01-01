@@ -37,6 +37,8 @@ typedef enum {
     LINK_ZORA,      // What he has in his hands during an execution. Ignored as well.
     LINK_BLOOD_SEED, // From the host: what the random stains look like. Ignored by older versions.
     LINK_GUN_MOVE,  // An execution with a gun, every update. Ignored as well.
+    LINK_HOLE,      // Of a bullet, exactly where it is in the game of whoever fired it
+    LINK_LIE,       // Where someone who is dead lies or goes, see corpse_link.c
 } LinkEvent;
 
 // What is remembered of every area. Whoever wasn't there hears about it in the background, wherever they are.
@@ -135,6 +137,13 @@ s32 Vest_IsFriendInPieces(s32 peer);
 NpcData* Vest_GetBody(Actor* actor);
 Actor* Vest_GetBodyOf(PlayState* play, s32 peer);
 void Corpse_OnLink(PlayState* play, u32* words);
+void CorpseLink_Touch(NpcData* data);
+void CorpseLink_OnDeath(PlayState* play, NpcData* data, s32 wasDead);
+void CorpseLink_TellAgain(NpcData* data);
+void CorpseLink_Join(PlayState* play);
+void Link_TellPerson(Actor* actor, s32 peer);
+void CorpseLink_Update(PlayState* play);
+void CorpseLink_OnLink(PlayState* play, u32* words, s32 size);
 s32 Link_GetUs(void);
 s32 Vest_DrawFriend(Actor* friend, PlayState* play, ActorFunc draw);
 void Pvp_OnHit(PlayState* play, Player* player, u32* words);
@@ -158,6 +167,7 @@ void HatMan_Describe(void);
 void HatMan_See(u32* words, s32 size);
 void HatMan_Unsee(void);
 void Destruction_OnBreak(PlayState* play, u32* words);
+void Destruction_OnHole(PlayState* play, u32* words);
 void Props_SetFriend(Player* player);
 
 // Everything that is remembered has a bit for each player who knows about it already.

@@ -1260,8 +1260,8 @@ static void MakeStumps(void) {
     }
 }
 
-// Closes a wound. The direction is away from the body.
-void Flesh_DrawStump(PlayState* play, Actor* actor, const Vec3f* pos, const Vec3f* dir, f32 radius) {
+// Closes a wound. The direction is away from the body. Every wound of the same person needs another index, below 32.
+void Flesh_DrawStump(PlayState* play, Actor* actor, const Vec3f* pos, const Vec3f* dir, f32 radius, s32 index) {
     static s32 sIsReady;
     FleshType type = Flesh_GetType(actor);
     f32 flat = sqrtf(SQ(dir->x) + SQ(dir->z));
@@ -1282,8 +1282,14 @@ void Flesh_DrawStump(PlayState* play, Actor* actor, const Vec3f* pos, const Vec3
     Matrix_Scale(scale, scale, scale, MTXMODE_APPLY);
     Gfx_SetupDL25_Opa(play->state.gfxCtx);
     Flesh_Setup(play);
+    // Without this, the renderer compares all of them with each other to find out which one moved where. After a few
+    // explosions there are hundreds, and that took longer than everything else together. No two people are this close in memory.
+    gEXMatrixGroupDecomposed(POLY_OPA_DISP++, (u32)actor + (index * 8), G_EX_PUSH, G_MTX_MODELVIEW, G_EX_COMPONENT_INTERPOLATE,
+                             G_EX_COMPONENT_INTERPOLATE, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP,
+                             G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_ORDER_LINEAR, G_EX_EDIT_NONE);
     MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, play->state.gfxCtx);
     gSPDisplayList(POLY_OPA_DISP++, sStumpGfx[type]);
+    gEXPopMatrixGroup(POLY_OPA_DISP++, G_MTX_MODELVIEW);
     gSPSetGeometryMode(POLY_OPA_DISP++, G_CULL_BACK | G_LIGHTING);
     Matrix_Pop();
     CLOSE_DISPS(play->state.gfxCtx);

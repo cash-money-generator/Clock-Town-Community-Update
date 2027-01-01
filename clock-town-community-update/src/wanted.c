@@ -274,6 +274,28 @@ static s32 FindSpawnPos(PlayState* play, Player* player, Vec3f* pos) {
     return CanSee(play, pos, &player->actor.world.pos) && (!IsInView(play, pos) || (sSpawnTries > 60));
 }
 
+// For the other players. Where he came from is also how they know which one he is.
+void Wanted_TellGuard(Actor* actor) {
+    u32 words[4];
+
+    words[0] = Link_Word(actor->home.pos.x);
+    words[1] = Link_Word(actor->home.pos.y);
+    words[2] = Link_Word(actor->home.pos.z);
+    words[3] = (u16)actor->home.rot.y;
+    Link_Send(LINK_GUARD, words, 4);
+}
+
+s32 Wanted_HasGuard(PlayState* play, const Vec3f* home) {
+    Actor* actor;
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_NPC].first; actor != NULL; actor = actor->next) {
+        if ((actor->id == ACTOR_EN_HEISHI) && (actor->update != NULL) && (Math_Vec3f_DistXYZ(&actor->home.pos, home) < 1.0f)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // A guard who is already under the mod's control, or NULL if the area has no room for one
 Actor* Wanted_SpawnGuard(PlayState* play, Vec3f* pos, s16 yaw) {
     Player* player = GET_PLAYER(play);
@@ -299,15 +321,6 @@ Actor* Wanted_SpawnGuard(PlayState* play, Vec3f* pos, s16 yaw) {
         return NULL;
     }
     GetNpcData(actor)->isSent = true;
-    if (Link_CanSend()) {
-        u32 words[4];
-
-        words[0] = Link_Word(actor->home.pos.x);
-        words[1] = Link_Word(actor->home.pos.y);
-        words[2] = Link_Word(actor->home.pos.z);
-        words[3] = (u16)yaw;
-        Link_Send(LINK_GUARD, words, 4);
-    }
     return actor;
 }
 
@@ -334,6 +347,9 @@ static s32 SendGuard(PlayState* play, Player* player) {
     if (!Guard_Fight(play, actor, false)) {
         Actor_Kill(actor);
         return false;
+    }
+    if (Link_CanSend()) {
+        Wanted_TellGuard(actor);
     }
     return true;
 }

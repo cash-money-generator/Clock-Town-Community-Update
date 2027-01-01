@@ -23,6 +23,6 @@ s32 Flesh_HasCut(Actor* actor);
 void Flesh_ForgetCut(Actor* actor);
 f32 Flesh_GetLift(Actor* actor, s32 side, s32 angle);
 void Flesh_DrawHalves(PlayState* play, Actor* actor, NpcData* data);
-void Flesh_DrawStump(PlayState* play, Actor* actor, const Vec3f* pos, const Vec3f* dir, f32 radius);
+void Flesh_DrawStump(PlayState* play, Actor* actor, const Vec3f* pos, const Vec3f* dir, f32 radius, s32 index);
 
 #endif

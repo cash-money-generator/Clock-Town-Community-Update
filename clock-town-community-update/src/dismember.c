@@ -47,6 +47,8 @@ static s32 sIsForced;  // Ignore how the draw function turns limbs, for example 
 static s32 sIsIgnoring; // Accessories are being placed, not limbs
 static s32 sIsPending; // A limb has been placed, but not drawn yet
 static s32 sCurrentLimb;
+static s32 sIsLimbMtx; // The matrix that is being made is that of a limb
+static GraphicsContext* sGfxCtx;
 static f32 sLimp;
 static Vec3f sBodyUp;
 static f32 sBodyFloorY;
@@ -328,12 +330,16 @@ static void SwellLimb(void) {
 }
 
 RECOMP_HOOK("Matrix_ToMtx") void Dismember_BeforeLimbDrawn(void) {
+    sIsLimbMtx = sIsPending && !sIsIgnoring && (sCurrentLimb < sLimbCount) && sHasShape[sCurrentLimb];
     FixLimb();
     FocusView_BeforeMtx();
     SwellLimb();
 }
 
 void Dismember_AfterLimbDrawn(void) {
+    if (sPass != LIMB_PASS_NONE) {
+        LimbSkip_Mark(sGfxCtx->polyOpa.p, sIsLimbMtx ? sCurrentLimb : -1);
+    }
     if (sIsSwollen) {
         sIsSwollen = false;
         Matrix_Put(&sUnswollenMtx);
@@ -829,6 +835,12 @@ static s32 FindHead(Actor* actor, NpcData* data) {
         return ((sRoles->head > 0) && IsAttached(data, sRoles->head)) ? sRoles->head : -1;
     }
 
+    for (i = 0; i < data->pieceCount; i++) {
+        if (data->pieces[i].isHead) {
+            return -1; // Nobody has two. Without this an arm would be next.
+        }
+    }
+
     // The head is the limb with the highest joint, seen from the body itself, which may be lying down.
     GetBodyUp(actor, &up);
     for (i = 1; i < sLimbCount; i++) {
@@ -1150,6 +1162,23 @@ static void SeverHalf(Actor* actor, NpcData* data, s32 limb) {
     data->isHalved = true;
 }
 
+// An arm of someone against a wall may stick through it, and would fall down on the other side.
+static void KeepOutOfWalls(PlayState* play, Actor* actor, SeveredPiece* piece) {
+    CollisionPoly* poly;
+    Vec3f from = actor->world.pos;
+    Vec3f hit;
+    Vec3f n;
+    s32 bgId;
+
+    from.y = MAX(from.y + 10.0f, piece->pos.y);
+    if (BgCheck_EntityLineTest1(&play->colCtx, &from, &piece->pos, &hit, &poly, true, false, false, true, &bgId)) {
+        CollisionPoly_GetNormalF(poly, &n.x, &n.y, &n.z);
+        piece->pos.x = hit.x + (n.x * 5.0f);
+        piece->pos.y = hit.y + (n.y * 5.0f);
+        piece->pos.z = hit.z + (n.z * 5.0f);
+    }
+}
+
 static void SeverLimb(PlayState* play, Actor* actor, NpcData* data, s32 limb, s32 isHead, f32 force) {
     SeveredPiece* piece;
     s16 yaw;
@@ -1161,7 +1190,7 @@ static void SeverLimb(PlayState* play, Actor* actor, NpcData* data, s32 limb, s3
     piece = &data->pieces[data->pieceCount];
     piece->limb = limb;
     piece->isHead = isHead;
-    piece->isKicked = piece->isHalf = piece->isGone = piece->isHeld = false;
+    piece->isKicked = piece->isHalf = piece->isGone = piece->isHeld = piece->isToppling = false;
     piece->twist = 0;
     piece->damage = 0.0f;
     piece->mtx = sLimbMtx[limb];
@@ -1170,6 +1199,7 @@ static void SeverLimb(PlayState* play, Actor* actor, NpcData* data, s32 limb, s3
     piece->pos.z = piece->stumpPos.z = piece->mtx.zw;
     piece->mtx.xw = piece->mtx.yw = piece->mtx.zw = 0.0f;
     MeasureWound(data, piece);
+    KeepOutOfWalls(play, actor, piece);
 
     // Pieces of someone who was blown up fly everywhere, others away from the player.
     if (data->severRequest == SEVER_ALL) {
@@ -1277,10 +1307,110 @@ static void Sever(PlayState* play, Actor* actor, NpcData* data) {
     }
 }
 
+// What came off in the game of another player, see corpse_link.c
+static void SeverMissing(PlayState* play, Actor* actor, NpcData* data) {
+    s32 head;
+    s32 i;
+
+    if (data->isSkeletonKnown && (sLimbCount > 0)) {
+        head = FindHead(actor, data);
+        for (i = 1; (i < sLimbCount) && (i < sCallCount); i++) {
+            if (((data->lieSever[i / 32] >> (i % 32)) & 1) && IsAttached(data, i)) {
+                actor->flags |= ACTOR_FLAG_DRAW_CULLING_DISABLED;
+                SeverLimb(play, actor, data, i, i == head, 0.5f);
+            }
+        }
+    }
+    data->lieSever[0] = data->lieSever[1] = 0;
+}
+
+#define PIECE_LIFT 4.0f // Half of how thick a limb is
+#define GROUND_UPDATES 16
+
+// Where something that fell down lies on, or BGCHECK_Y_MIN
+static f32 GetGround(PlayState* play, const Vec3f* pos) {
+    CollisionPoly* poly;
+    Vec3f above = *pos;
+
+    above.y += 20.0f;
+    return BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &above);
+}
+
+// Where there is no ground at all it keeps falling, until nobody can see it any more.
+static s32 HasFallenAway(Actor* actor, SeveredPiece* piece) {
+    if (piece->pos.y > (actor->world.pos.y - FALL_AWAY)) {
+        return false;
+    }
+    piece->isGone = true;
+    piece->spinSpeed = 0;
+    return true;
+}
+
+// Whether the ground below something that lies still has gone. There's no need to look at all of them every time.
+static s32 HasLostGround(PlayState* play, Actor* actor, NpcData* data, SeveredPiece* piece, f32 lift) {
+    return !piece->isGone && (((play->gameplayFrames + ((u32)actor >> 4) + (piece - data->pieces)) % GROUND_UPDATES) == 0) &&
+           ((GetGround(play, &piece->pos) + lift) < (piece->pos.y - 2.0f));
+}
+
+// An arm or a leg comes down at any angle, often standing on its wound or halfway in the ground. Finds the angle at which it
+// lies along the ground, also on a slope. Returns false if it does already.
+static s32 FindLyingSpin(PlayState* play, Actor* actor, NpcData* data, SeveredPiece* piece, s16* spin) {
+    f32 length = CLAMP(data->dimHeight * 0.3f, 8.0f, 30.0f);
+    f32 turnSin = Math_SinS(piece->twist - piece->yaw);
+    f32 turnCos = Math_CosS(piece->twist - piece->yaw);
+    f32 side = (piece->dir.x * turnCos) + (piece->dir.z * turnSin);
+    f32 ahead = (piece->dir.z * turnCos) - (piece->dir.x * turnSin);
+    f32 up = piece->dir.y;
+    f32 reach = sqrtf(SQ(ahead) + SQ(up));
+    f32 rise;
+    f32 sin;
+    f32 cos;
+    Vec3f end = piece->pos;
+    s16 start;
+    s32 isOther;
+
+    if (reach < 0.3f) {
+        return false; // It turns around its own length.
+    }
+    start = -Math_Atan2S(ahead, up);
+    isOther = ABS_ALT((s16)(start + 0x4000 - piece->spin)) > ABS_ALT((s16)(start - 0x4000 - piece->spin));
+    *spin = start + (isOther ? -0x4000 : 0x4000);
+
+    sin = Math_SinS(piece->yaw);
+    cos = Math_CosS(piece->yaw);
+    ahead = (up * Math_SinS(*spin)) + (ahead * Math_CosS(*spin));
+    end.x += ((side * cos) + (ahead * sin)) * length;
+    end.z += ((ahead * cos) - (side * sin)) * length;
+    rise = (GetGround(play, &end) + PIECE_LIFT - piece->pos.y) / (length * reach);
+    rise = CLAMP(rise, -0.9f, 0.9f);
+    *spin = start + (isOther ? -1 : 1) * Math_Atan2S(sqrtf(1.0f - SQ(rise)), rise);
+    return ABS_ALT((s16)(*spin - piece->spin)) > 0x100;
+}
+
+// Falls over, faster and faster
+static void Topple(PlayState* play, Actor* actor, NpcData* data, SeveredPiece* piece) {
+    s16 spin;
+    s16 left;
+    s32 speed = ABS_ALT(piece->spinSpeed) + 0x1C0;
+
+    if (!FindLyingSpin(play, actor, data, piece, &spin)) {
+        piece->spinSpeed = 0;
+        piece->isToppling = false;
+        return;
+    }
+    left = spin - piece->spin;
+    if (ABS_ALT(left) <= speed) {
+        piece->spin = spin;
+        piece->spinSpeed = 0;
+        piece->isToppling = false;
+        return;
+    }
+    piece->spinSpeed = (left > 0) ? MIN(speed, 0x1800) : -MIN(speed, 0x1800);
+    piece->spin += piece->spinSpeed;
+}
+
 // The upper half tips over and ends up lying flat, instead of rolling around like the smaller pieces.
 static void UpdateHalf(PlayState* play, Actor* actor, NpcData* data, SeveredPiece* piece) {
-    CollisionPoly* poly;
-    Vec3f above = piece->pos;
     Vec3f prev = piece->pos;
     f32 floorY;
 
@@ -1304,21 +1434,23 @@ static void UpdateHalf(PlayState* play, Actor* actor, NpcData* data, SeveredPiec
     }
     if (piece->spinSpeed == 0) {
         Math_StepToF(&piece->limp, 1.0f, 1.0f / 12.0f);
-        return;
+        if (!HasLostGround(play, actor, data, piece, CLAMP(data->dimRadius * 0.3f, 4.0f, 14.0f))) {
+            return;
+        }
+        piece->spinSpeed = 1;
+        piece->velocity.x = piece->velocity.y = piece->velocity.z = 0.0f;
     }
 
-    above.y += 20.0f;
-    floorY = BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &above);
-    if (floorY <= BGCHECK_Y_MIN) {
-        floorY = actor->world.pos.y;
-    }
-    floorY += CLAMP(data->dimRadius * 0.3f, 4.0f, 14.0f);
+    floorY = GetGround(play, &piece->pos) + CLAMP(data->dimRadius * 0.3f, 4.0f, 14.0f);
 
     piece->velocity.y -= 1.0f;
     piece->pos.x += piece->velocity.x;
     piece->pos.y += piece->velocity.y;
     piece->pos.z += piece->velocity.z;
     Feral_BounceOffWalls(play, &prev, &piece->pos, &piece->velocity);
+    if (HasFallenAway(actor, piece)) {
+        return;
+    }
     piece->twist += piece->twistSpeed;
     piece->twistSpeed -= piece->twistSpeed / 12;
 
@@ -1367,26 +1499,32 @@ static void UpdatePiece(PlayState* play, Actor* actor, NpcData* data, SeveredPie
     if (piece->isGone) {
         return;
     }
+    if ((piece->spinSpeed == 0) && !piece->isHeld && HasLostGround(play, actor, data, piece, PIECE_LIFT)) {
+        piece->spinSpeed = 0x400;
+        piece->velocity.x = piece->velocity.y = piece->velocity.z = 0.0f;
+        piece->isToppling = false;
+    }
+    if (piece->isToppling && ((piece->velocity.x != 0.0f) || (piece->velocity.y != 0.0f) || (piece->velocity.z != 0.0f))) {
+        piece->isToppling = false; // Kicked or shot
+    }
     if (piece->spinSpeed != 0) {
-        CollisionPoly* poly;
-        Vec3f above = piece->pos;
         Vec3f prev = piece->pos;
         f32 floorY;
 
-        above.y += 20.0f;
-        floorY = BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &above);
-        if (floorY <= BGCHECK_Y_MIN) {
-            floorY = actor->world.pos.y;
+        if (piece->isToppling) {
+            Topple(play, actor, data, piece);
+            return;
         }
-        floorY += 4.0f;
+        floorY = GetGround(play, &piece->pos) + PIECE_LIFT;
 
         piece->velocity.y -= 1.0f;
         piece->pos.x += piece->velocity.x;
         piece->pos.y += piece->velocity.y;
         piece->pos.z += piece->velocity.z;
         piece->spin += piece->spinSpeed;
-        if (piece->isKicked) {
-            Feral_BounceOffWalls(play, &prev, &piece->pos, &piece->velocity);
+        Feral_BounceOffWalls(play, &prev, &piece->pos, &piece->velocity);
+        if (HasFallenAway(actor, piece)) {
+            return;
         }
 
         if ((piece->pos.y <= floorY) && (piece->velocity.y < 0.0f)) {
@@ -1395,7 +1533,9 @@ static void UpdatePiece(PlayState* play, Actor* actor, NpcData* data, SeveredPie
                 Blood_SpawnDroplets(play, &piece->pos, 3, 2.0f, 3.0f);
             }
             if (piece->velocity.y > -2.5f) {
-                piece->spinSpeed = 0;
+                piece->velocity.x = piece->velocity.y = piece->velocity.z = 0.0f;
+                piece->isToppling = !piece->isHead;
+                piece->spinSpeed = piece->isHead ? 0 : 1;
                 return;
             }
             // A kicked head bounces and rolls further.
@@ -1418,7 +1558,7 @@ static s32 CanSkipBody(PlayState* play, Actor* actor, NpcData* data) {
     s32 i;
 
     if ((data->state != NPC_STATE_DYING) || !data->isSkeletonKnown || (data->severRequest != SEVER_NONE) ||
-        (data->headLimb == 0) || (data->bodyFrame == 0) || (sGrip.actor == actor)) {
+        ((data->lieSever[0] | data->lieSever[1]) != 0) || (data->headLimb == 0) || (data->bodyFrame == 0) || (sGrip.actor == actor)) {
         return false;
     }
     for (i = 0; i < data->pieceCount; i++) {
@@ -1494,6 +1634,8 @@ static s32 MakeCut(PlayState* play, Actor* actor, NpcData* data) {
                                  actor->world.pos.z, &data->cutRot);
     Matrix_Scale(actor->scale.x, actor->scale.y, actor->scale.z, MTXMODE_APPLY);
     GetBodyUp(actor, &sBodyUp);
+    sGfxCtx = gfxCtx;
+    LimbSkip_Begin();
     sPass = LIMB_PASS_BODY;
     DrawWithOwnModel(actor, play, data->originalDraw);
     sPass = LIMB_PASS_NONE;
@@ -1664,6 +1806,32 @@ s32 Dismember_UpdateCut(PlayState* play, Actor* actor, NpcData* data) {
     return true;
 }
 
+// Draws one piece, or the body without them. What was shrunk to nothing isn't sent to the renderer.
+static void DrawPass(PlayState* play, Actor* actor, NpcData* data, LimbPass pass) {
+    Gfx* start = play->state.gfxCtx->polyOpa.p;
+    u32 isHidden[2] = { 0, 0 };
+    s32 hasHidden = false;
+    s32 i;
+
+    sGfxCtx = play->state.gfxCtx;
+    LimbSkip_Begin();
+    sPass = pass;
+    DrawWithOwnModel(actor, play, data->originalDraw);
+    sPass = LIMB_PASS_NONE;
+    if (!sIsKnown || (data->pieceCount == 0)) {
+        return;
+    }
+    for (i = 0; i < sLimbCount; i++) {
+        if ((pass == LIMB_PASS_PIECE) ? !IsInPiece(i) : !IsAttached(data, i)) {
+            isHidden[i / 32] |= 1U << (i % 32);
+            hasHidden = true;
+        }
+    }
+    if (hasHidden) {
+        LimbSkip_Finish(play, start, play->state.gfxCtx->polyOpa.p, isHidden);
+    }
+}
+
 static void DrawBodyStumps(PlayState* play, Actor* actor, NpcData* data) {
     s32 i;
 
@@ -1680,7 +1848,7 @@ static void DrawBodyStumps(PlayState* play, Actor* actor, NpcData* data) {
         pos.y = sLimbMtx[piece->limb].yw;
         pos.z = sLimbMtx[piece->limb].zw;
         GetLimbDir(piece->limb, piece->isHead, &dir, &length);
-        Flesh_DrawStump(play, actor, &pos, &dir, piece->radius);
+        Flesh_DrawStump(play, actor, &pos, &dir, piece->radius, i);
     }
 }
 
@@ -1695,7 +1863,7 @@ static void DrawPieceStump(PlayState* play, Actor* actor, SeveredPiece* piece) {
     dir.x = -dir.x;
     dir.y = -dir.y;
     dir.z = -dir.z;
-    Flesh_DrawStump(play, actor, &piece->pos, &dir, piece->radius);
+    Flesh_DrawStump(play, actor, &piece->pos, &dir, piece->radius, MAX_PIECES + (piece - sData->pieces));
 }
 
 static f32 Along(const Vec3f* a, f32 x, f32 y, f32 z) {
@@ -1759,7 +1927,7 @@ static void DrawHole(PlayState* play, Actor* actor, NpcData* data) {
     pos.x += mtx->xw;
     pos.y += mtx->yw;
     pos.z += mtx->zw;
-    Flesh_DrawStump(play, actor, &pos, &dir, 7.0f * size);
+    Flesh_DrawStump(play, actor, &pos, &dir, 7.0f * size, MAX_PIECES * 2);
     if (Flesh_GetType(actor) == FLESH_MEAT) {
         Sprout_DrawRibs(play, &pos, &dir, &up, size);
     }
@@ -1770,7 +1938,9 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
     u32 drawn = 0;
     s32 isDying = data->state == NPC_STATE_DYING;
     s32 isGripped = sGrip.actor == actor;
+    s32 isUnseen;
     s32 hasBody;
+    Gfx* xluStart;
     s32 slot = 0;
     s32 i;
 
@@ -1812,7 +1982,10 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
         }
     }
     hasBody = !data->isEaten && !data->isCut && !CanSkipBody(play, actor, data);
-    if (hasBody) {
+    // There's nothing left of them, but in another game some of it still lies around. It comes off a body that nobody sees.
+    isUnseen = data->isEaten && !data->isCut && ((data->lieSever[0] | data->lieSever[1]) != 0);
+    hasBody |= isUnseen;
+    if (hasBody && !isUnseen) {
         drawn |= 0x80000000;
     }
     // The port draws extra frames in between by comparing with the previous one. The pieces and the body all look like the
@@ -1826,7 +1999,7 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
         DrawCut(play, actor, data);
         Matrix_Pop();
     }
-    if (drawn == 0) {
+    if ((drawn == 0) && !isUnseen) {
         data->severRequest = SEVER_NONE;
         return;
     }
@@ -1866,9 +2039,7 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
         }
         sPieceIndex = i;
         sCallCount = 0;
-        sPass = LIMB_PASS_PIECE;
-        DrawWithOwnModel(actor, play, data->originalDraw);
-        sPass = LIMB_PASS_NONE;
+        DrawPass(play, actor, data, LIMB_PASS_PIECE);
         if (sIsKnown) {
             DrawPieceStump(play, actor, piece);
         }
@@ -1893,11 +2064,10 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
     Matrix_Put(&actorMtx);
     sIsPending = false;
     sCallCount = 0;
-    sPass = LIMB_PASS_BODY;
     sBodyStart = play->state.gfxCtx->polyOpa.p;
-    DrawWithOwnModel(actor, play, data->originalDraw);
+    xluStart = play->state.gfxCtx->polyXlu.p;
+    DrawPass(play, actor, data, LIMB_PASS_BODY);
     sBodyEnd = play->state.gfxCtx->polyOpa.p;
-    sPass = LIMB_PASS_NONE;
     if (sIsKnown) {
         DrawBodyStumps(play, actor, data);
         if (isDying && (data->holeState != HOLE_NONE)) {
@@ -1978,5 +2148,12 @@ void Dismember_Draw(Actor* actor, PlayState* play, NpcData* data) {
         Sever(play, actor, data);
         Link_EndSever();
         data->severRequest = SEVER_NONE;
+    }
+    if ((data->lieSever[0] | data->lieSever[1]) != 0) {
+        SeverMissing(play, actor, data);
+    }
+    if (isUnseen) {
+        play->state.gfxCtx->polyOpa.p = sBodyStart;
+        play->state.gfxCtx->polyXlu.p = xluStart;
     }
 }

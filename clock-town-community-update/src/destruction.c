@@ -916,10 +916,50 @@ static void AddHole(PlayState* play, Vec3f* pos, CollisionPoly* poly, s32 materi
     news.pos = *pos;
     CollisionPoly_GetNormalF(poly, &news.normal.x, &news.normal.y, &news.normal.z);
     MakeHole(&news);
+    if (Link_CanSend()) {
+        u32 words[9];
+
+        words[0] = material;
+        words[1] = Link_Word(size);
+        words[2] = news.seed;
+        words[3] = Link_Word(pos->x);
+        words[4] = Link_Word(pos->y);
+        words[5] = Link_Word(pos->z);
+        words[6] = Link_Word(news.normal.x);
+        words[7] = Link_Word(news.normal.y);
+        words[8] = Link_Word(news.normal.z);
+        Link_Send(LINK_HOLE, words, 9);
+    }
+}
+
+// Someone else's bullet made one.
+void Destruction_OnHole(PlayState* play, u32* words) {
+    HoleNews news;
+
+    if (!Destruction_IsEnabled() || (sLevel == NULL) || (words[0] >= ARRAY_COUNT(sMaterials))) {
+        return;
+    }
+    if (!sIsReady) {
+        ClearMarks();
+    }
+    news.scene = play->sceneId;
+    news.material = words[0];
+    news.known = Link_GetKnown();
+    news.seed = words[2];
+    news.time = Respawn_GetTime();
+    news.size = CLAMP(Link_Float(words[1]), 1.0f, 12.0f);
+    news.pos.x = Link_Float(words[3]);
+    news.pos.y = Link_Float(words[4]);
+    news.pos.z = Link_Float(words[5]);
+    news.normal.x = Link_Float(words[6]);
+    news.normal.y = Link_Float(words[7]);
+    news.normal.z = Link_Float(words[8]);
+    MakeHole(&news);
 }
 
 // A bullet hit a wall, the floor or the ceiling.
-void Destruction_BulletHit(PlayState* play, Vec3f* pos, Vec3f* dir, CollisionPoly* poly, s32 bgId, s32 isShotgun, s32 isHeavy) {
+void Destruction_BulletHit(PlayState* play, Vec3f* pos, Vec3f* dir, CollisionPoly* poly, s32 bgId, s32 isShotgun, s32 isHeavy,
+                           s32 isTheirs) {
     s32 material;
     s32 count;
     s32 i;
@@ -929,8 +969,8 @@ void Destruction_BulletHit(PlayState* play, Vec3f* pos, Vec3f* dir, CollisionPol
         return;
     }
     material = GetMaterial(play, poly, bgId);
-    // Holes can't follow moving things like doors.
-    if (bgId == BGCHECK_SCENE) {
+    // Holes can't follow moving things like doors. Where those of the others are is up to them.
+    if ((bgId == BGCHECK_SCENE) && !isTheirs) {
         AddHole(play, pos, poly, material, isHeavy ? 9.5f : isShotgun ? 3.8f : 5.2f);
     }
     CollisionPoly_GetNormalF(poly, &n.x, &n.y, &n.z);

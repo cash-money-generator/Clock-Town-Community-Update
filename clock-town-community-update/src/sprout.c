@@ -569,7 +569,8 @@ static void UpdateHost(PlayState* play, Player* player, Host* host) {
 
     if (!StillExists(play, actor)) {
         if (sFeed.host == host) {
-            return; // The player has to stop first.
+            host->frame = CHEW_END; // The player has to stop first, and he only does that at the end.
+            return;
         }
         // Whoever the other game takes away and brings back is somebody new to this one.
         host->actor = actor = (host->state == HOST_WAITING) ? Link_FindActor(play, host->key) : NULL;
@@ -585,6 +586,7 @@ static void UpdateHost(PlayState* play, Player* player, Host* host) {
     data = GetNpcData(actor);
     if (data->defeated && (host->state != HOST_SWELLING)) {
         if (sFeed.host == host) {
+            host->frame = CHEW_END;
             return;
         }
         // It also grows in someone who has died in the meantime, if there is enough left.
