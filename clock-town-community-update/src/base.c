@@ -397,13 +397,14 @@ RECOMP_HOOK_RETURN("Actor_DrawAll") void AttackNpcs_PostDrawAll(void) {
 }
 
 // Give every NPC a hurtbox. The game tests these against attacks at the start of the next frame.
-static void AddNpcColliders(PlayState* play) {
+// During an execution nobody can be hit, but others do have to see it: then this only lists who is there (isWatching).
+static void AddNpcColliders(PlayState* play, s32 isWatching) {
     Player* player = GET_PLAYER(play);
     CollisionCheckContext* colChkCtx = &play->colChkCtx;
     s32 colliderCount = 0;
     s32 category;
 
-    if ((player == NULL) || !IsSafeToAttack(play, player)) {
+    if ((player == NULL) || (!isWatching && !IsSafeToAttack(play, player))) {
         return;
     }
 
@@ -428,7 +429,9 @@ static void AddNpcColliders(PlayState* play) {
             if (!GetNpcDimensions(colChkCtx, actor, ownHurtbox, &dim)) {
                 continue;
             }
-            Targeting_Enable(actor, GetNpcData(actor), &dim);
+            if (!isWatching) {
+                Targeting_Enable(actor, GetNpcData(actor), &dim);
+            }
             if ((ownHurtbox != NULL) && (ownHurtbox->shape != COLSHAPE_CYLINDER)) {
                 continue;
             }
@@ -440,7 +443,7 @@ static void AddNpcColliders(PlayState* play) {
             if (GetNpcData(actor)->wasHit && ((sHitFrame - GetNpcData(actor)->lastHitFrame) < 4)) {
                 collider->elem.acElemFlags |= ACELEM_NO_HITMARK;
             }
-            if (GetNpcData(actor)->state == NPC_STATE_FIGHT) {
+            if (!isWatching && (GetNpcData(actor)->state == NPC_STATE_FIGHT)) {
                 // The player can't walk through a guard who stands his ground.
                 collider->base.ocFlags1 = OC1_ON | OC1_TYPE_PLAYER;
                 collider->base.ocFlags2 = OC2_TYPE_1;
@@ -452,6 +455,27 @@ static void AddNpcColliders(PlayState* play) {
             }
             colliderCount++;
         }
+    }
+}
+
+// Whoever is near an execution sees it, also those who come by while it goes on.
+static void ShowExecution(PlayState* play) {
+    static s32 sWait;
+    CollisionCheckContext* colChkCtx = &play->colChkCtx;
+    s32 count = colChkCtx->colACCount;
+
+    if (!Execution_IsActive()) {
+        sWait = 0;
+        return;
+    }
+    if (Execution_IsPublic() && (--sWait <= 0)) {
+        sWait = 8;
+        Reactions_AlarmLater(&GET_PLAYER(play)->actor);
+    }
+    if (Reactions_HasAlarm()) {
+        AddNpcColliders(play, true);
+        Reactions_UpdateAlarm(play, GET_PLAYER(play));
+        colChkCtx->colACCount = count;
     }
 }
 
@@ -468,8 +492,9 @@ RECOMP_HOOK_RETURN("Actor_UpdateAll") void AttackNpcs_PostUpdateAll(void) {
     Wanted_Update(play);
     Sneakers_PostUpdate(play);
     Army_Update(play);
-    AddNpcColliders(play);
+    AddNpcColliders(play, false);
     Pvp_AddColliders(play);
+    ShowExecution(play);
     Reactions_UpdateAlarm(play, GET_PLAYER(play));
     Army_ScarePeople(play, GET_PLAYER(play));
     Sprout_Update(play); // Late as well, for the same reason

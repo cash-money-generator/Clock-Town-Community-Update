@@ -26,7 +26,8 @@
 #define MAX_PATCHES 2000
 #define MAX_RUNS 6
 #define POOL_SIZE 0x120000
-#define MAX_BLASTS 96
+#define MAX_MADE 96
+#define MAX_BLASTS (MAX_MADE + 16) // With some room for those of other players
 #define MAX_COL_POLYS 9000
 #define MAX_CHUNKS 16
 #define KEPT_FREE 12 // Of the moving things that can be bumped into. The game has room for 50.
@@ -115,6 +116,7 @@ typedef struct {
     u8 isSolid;
     u8 material;
     s16 first;
+    s16 nextFound; // See FindPatch
     Vec3f center;
     f32 radius;
     Gfx* dl;
@@ -122,6 +124,10 @@ typedef struct {
     u8 numWas;
     // Those that aren't solid are only there to know what they were part of.
 } Patch;
+
+#define BURIED_UNKNOWN 0
+#define BURIED 1
+#define NOT_BURIED 2
 
 typedef struct {
     s16 scene; // -1 if it's empty
@@ -131,7 +137,7 @@ typedef struct {
     u8 isDrawn;
     u8 isSolid; // Whether the collision was done. That stays the same in other rooms of the area.
     u8 isFine;
-    u8 isBuried; // The center is in an older hole, where it was solid before that
+    u8 isBuried; // The center is in an older hole, where it was solid before that. BURIED_UNKNOWN until it was made once
     u32 seed;
     u32 time;
     Vec3f center;
@@ -162,25 +168,55 @@ typedef struct {
     Vec3s verts[CHUNK_VERTS];
 } Chunk;
 
+#define MAX_TAKEN 1200
+#define NUM_FOUND 1024
+
+// Everything that was broken
+typedef struct {
+    LeftTri tris[MAX_TRIS];
+    s16 freeTri;
+    s32 trisLeft;
+    Patch patches[MAX_PATCHES];
+    s32 patchCount;
+    s16 found[NUM_FOUND];
+    ColPoly colPolys[MAX_COL_POLYS];
+    s16 freeColPoly;
+    s32 colPolysLeft;
+    Chunk chunks[MAX_CHUNKS];
+    s16 taken[MAX_TAKEN]; // From the area itself, with the flags they had
+    u16 takenFlags[MAX_TAKEN];
+    s32 takenCount;
+} World;
+
+// There are two: the one that is there now, and one to make the next in. When old holes have to be filled up again, all
+// others have to be made once more, and that is too much to do at once. So it's done bit by bit where nobody sees it.
+static World sWorlds[2];
+static World* sWorld = &sWorlds[0];
+static s32 sIsNext; // Working on the next one
+
+#define sTris (sWorld->tris)
+#define sFreeTri (sWorld->freeTri)
+#define sTrisLeft (sWorld->trisLeft)
+#define sPatches (sWorld->patches)
+#define sPatchCount (sWorld->patchCount)
+#define sColPolys (sWorld->colPolys)
+#define sFreeColPoly (sWorld->freeColPoly)
+#define sColPolysLeft (sWorld->colPolysLeft)
+#define sChunks (sWorld->chunks)
+#define sTaken (sWorld->taken)
+#define sTakenFlags (sWorld->takenFlags)
+#define sTakenCount (sWorld->takenCount)
+
 static Ball sBalls[2]; // A simple one for collision, and the one that is seen
 static Cutter sCutter;
 static Near sNear[MAX_NEAR];
 static s32 sNearCount;
-static LeftTri sTris[MAX_TRIS];
-static s16 sFreeTri;
-static s32 sTrisLeft;
-static Patch sPatches[MAX_PATCHES];
-static s32 sPatchCount;
 static u64 sPools[2][POOL_SIZE / 8];
 static s32 sPool;
 static u32 sPoolUsed;
 static u32 sFlipFrame;
 static Blast sBlasts[MAX_BLASTS];
 static s32 sBlastCount;
-static ColPoly sColPolys[MAX_COL_POLYS];
-static s16 sFreeColPoly;
-static s32 sColPolysLeft;
-static Chunk sChunks[MAX_CHUNKS];
 static CollisionPoly sDynaPolys[DYNA_POLYS];
 static Vec3s sDynaVerts[DYNA_VERTS];
 static SSNode sDynaNodes[DYNA_POLYS + 500];
@@ -1347,7 +1383,7 @@ static s32 IsCrossed(const Shape* part, const Vec3f* normal, const Vec3f ends[2]
 
 static s32 IsLeft(const Vec3f* pos) {
     // The line to the center can slip past the edge of something.
-    return (IsInSolid(pos) || IsUnderGround(pos) || (IsBehind(pos) && (LookAround(pos) > 0))) && !IsInOld(pos);
+    return !IsInOld(pos) && (IsInSolid(pos) || IsUnderGround(pos) || (LookAround(pos) > (IsBehind(pos) ? 0 : 1)));
 }
 
 // What was taken away before has no edges anymore to split a piece at. So one that is only partly in something is cut in
@@ -1531,6 +1567,42 @@ static s32 AddTri(Patch* patch, const Shape* shape, s32 a, s32 b, s32 c, s32 isS
     return true;
 }
 
+static s16* GetFound(World* world, const CARVE_CMD* cmd) {
+    return &world->found[((u32)cmd / sizeof(Gfx)) % NUM_FOUND];
+}
+
+static Patch* FindPatch(World* world, const CARVE_CMD* cmd) {
+    s32 i;
+
+    for (i = *GetFound(world, cmd); i >= 0; i = world->patches[i].nextFound) {
+        if (world->patches[i].cmd == cmd) {
+            return &world->patches[i];
+        }
+    }
+    return NULL;
+}
+
+// What the area would say there. While the next one is being made, the pictures still need the commands of this one.
+static void ReadCommand(const CARVE_CMD* cmd, u32 words[2]) {
+    u32 id = cmd->words.w0 >> 24;
+
+    words[0] = cmd->words.w0;
+    words[1] = cmd->words.w1;
+    if (sIsNext && ((id == G_DL) || (id == G_SPNOOP) || (id == G_TRI1) || (id == G_TRI2) || (id == G_QUAD))) {
+        Patch* patch;
+
+        if (FindPatch(sWorld, cmd) != NULL) {
+            words[0] = (u32)G_SPNOOP << 24;
+            return;
+        }
+        patch = FindPatch(&sWorlds[sWorld == &sWorlds[0]], cmd);
+        if (patch != NULL) {
+            words[0] = patch->words[0];
+            words[1] = patch->words[1];
+        }
+    }
+}
+
 static Patch* NewPatch(CARVE_CMD* cmd) {
     Patch* patch;
 
@@ -1543,14 +1615,20 @@ static Patch* NewPatch(CARVE_CMD* cmd) {
     patch->first = -1;
     patch->isUsed = true;
     if (cmd != NULL) {
-        patch->words[0] = cmd->words.w0;
-        patch->words[1] = cmd->words.w1;
-        *(volatile u32*)&cmd->words.w0 = (u32)G_SPNOOP << 24; // Or it could be taken twice before it's replaced
+        s16* found = GetFound(sWorld, cmd);
+
+        ReadCommand(cmd, patch->words);
+        patch->nextFound = *found;
+        *found = sPatchCount - 1;
+        if (!sIsNext) {
+            *(volatile u32*)&cmd->words.w0 = (u32)G_SPNOOP << 24; // Or it could be taken twice before it's replaced
+        }
     }
     return patch;
 }
 
-// The pieces of the last cut, darker where the explosion was
+// The pieces of the last cut, a bit darker where the explosion was. These colors go on to the other corners, which can be
+// far away, so more than that turns into large black stripes.
 static void KeepPieces(Patch* patch, const Blast* blast, s32 isSolid, s32 isLit) {
     f32 height = blast->isGround ? 0.42f : 1.0f;
     s32 start;
@@ -1565,7 +1643,7 @@ static void KeepPieces(Patch* patch, const Blast* blast, s32 isSolid, s32 isLit)
                 Point* point = &shape->points[k];
                 f32 y = point->pos.y / height;
                 f32 dist = sqrtf(SQ(point->pos.x) + SQ(y) + SQ(point->pos.z)) / blast->radius;
-                f32 light = CLAMP(0.42f + ((dist - 0.95f) * 1.4f), 0.42f, 1.0f);
+                f32 light = CLAMP(0.8f + ((dist - 0.95f) * 0.6f), 0.8f, 1.0f);
 
                 point->color[0] *= light;
                 point->color[1] *= light;
@@ -1669,9 +1747,15 @@ static u32 FindUsedLater(const CARVE_CMD* cmd) {
     s32 k;
 
     for (i = 0; i < 6000; i++) {
-        u32 w0 = (++cmd)->words.w0;
-        u32 w1 = cmd->words.w1;
-        u32 id = w0 >> 24;
+        u32 words[2];
+        u32 w0;
+        u32 w1;
+        u32 id;
+
+        ReadCommand(++cmd, words);
+        w0 = words[0];
+        w1 = words[1];
+        id = w0 >> 24;
 
         if ((id == G_ENDDL) || ((id == G_DL) && ((w0 >> 16) & 1))) {
             break;
@@ -1725,12 +1809,12 @@ static s32 RememberLoaded(Patch* patch, u32 used) {
 }
 
 // Whether none of its triangles are close enough to matter
-static s32 IsCommandFar(const CARVE_CMD* cmd, s32 numTris) {
+static s32 IsCommandFar(const u32 words[2], s32 numTris) {
     s32 i;
     s32 k;
 
     for (i = 0; i < numTris; i++) {
-        u32 corners = (i == 0) ? cmd->words.w0 : cmd->words.w1;
+        u32 corners = words[i];
         Vec3f pos[3];
 
         for (k = 0; k < 3; k++) {
@@ -1752,7 +1836,7 @@ static s32 IsCommandFar(const CARVE_CMD* cmd, s32 numTris) {
 
 // Some paths are drawn like leaves and fences, even though they don't have any holes. But those are where the floor is.
 // This only looks at the floor as it was originally, so that the answer never changes.
-static s32 IsFloor(PlayState* play, const CARVE_CMD* cmd, s32 numTris) {
+static s32 IsFloor(PlayState* play, const u32 words[2], s32 numTris) {
     CollisionHeader* header = play->colCtx.colHeader;
     s32 i;
     s32 k;
@@ -1761,7 +1845,7 @@ static s32 IsFloor(PlayState* play, const CARVE_CMD* cmd, s32 numTris) {
         return false;
     }
     for (i = 0; i < numTris; i++) {
-        u32 corners = (i == 0) ? cmd->words.w0 : cmd->words.w1;
+        u32 corners = words[i];
         const Vtx* vtx[3];
         Vec3f middle = { 0.0f, 0.0f, 0.0f };
         Vec3f ab;
@@ -1822,7 +1906,31 @@ static s32 IsFloor(PlayState* play, const CARVE_CMD* cmd, s32 numTris) {
     return true;
 }
 
-static void CutCommand(PlayState* play, const Blast* blast, CARVE_CMD* cmd, s32 numTris) {
+// The top of water closes again after an explosion.
+static s32 IsWater(PlayState* play, const Vec3f pos[3]) {
+    WaterBox* waterBox;
+    f32 low = MIN(MIN(pos[0].y, pos[1].y), pos[2].y);
+    f32 high = MAX(MAX(pos[0].y, pos[1].y), pos[2].y);
+    f32 x = (pos[0].x + pos[1].x + pos[2].x) / 3.0f;
+    f32 z = (pos[0].z + pos[1].z + pos[2].z) / 3.0f;
+    f32 surface;
+    s32 i;
+
+    if ((high - low) > 12.0f) {
+        return false;
+    }
+    for (i = 0; i < 4; i++) {
+        // It can reach further than where anyone can swim.
+        if (WaterBox_GetSurface1(play, &play->colCtx, (i == 3) ? x : (pos[i].x + ((x - pos[i].x) * 0.1f)),
+                                 (i == 3) ? z : (pos[i].z + ((z - pos[i].z) * 0.1f)), &surface, &waterBox) &&
+            (surface > (low - 8.0f)) && (surface < (high + 8.0f))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void CutCommand(PlayState* play, const Blast* blast, CARVE_CMD* cmd, const u32 words[2], s32 numTris) {
     static Shape sShapes[2];
     Near* near[2];
     Patch* patch = NULL;
@@ -1833,7 +1941,7 @@ static void CutCommand(PlayState* play, const Blast* blast, CARVE_CMD* cmd, s32 
     s32 k;
 
     for (i = 0; i < numTris; i++) {
-        u32 corners = (i == 0) ? cmd->words.w0 : cmd->words.w1;
+        u32 corners = words[i];
         Vtx* vtx[3];
         Vec3f pos[3];
         s16 tc[3][2];
@@ -1849,11 +1957,11 @@ static void CutCommand(PlayState* play, const Blast* blast, CARVE_CMD* cmd, s32 
             continue; // Broken some other way
         }
         isThere[i] = true;
-        if ((i == 0) && IsCommandFar(cmd, numTris)) {
+        if ((i == 0) && IsCommandFar(words, numTris)) {
             return;
         }
         if ((i == 0) && sIsEdge && !sIsClear && ((sMode & G_CULL_BACK) != 0)) {
-            isSolid = IsFloor(play, cmd, numTris);
+            isSolid = IsFloor(play, words, numTris);
         }
         for (k = 0; k < 3; k++) {
             pos[k].x = vtx[k]->v.ob[0];
@@ -1865,6 +1973,9 @@ static void CutCommand(PlayState* play, const Blast* blast, CARVE_CMD* cmd, s32 
             color[k][1] = vtx[k]->v.cn[1];
             color[k][2] = vtx[k]->v.cn[2];
             color[k][3] = vtx[k]->v.cn[3];
+        }
+        if ((sIsClear || sIsCutout) && !isSolid && !IsFar(&pos[0], &pos[1], &pos[2]) && IsWater(play, pos)) {
+            return;
         }
         if (isSolid) {
             AddWas(pos);
@@ -1895,7 +2006,10 @@ static void CutCommand(PlayState* play, const Blast* blast, CARVE_CMD* cmd, s32 
             }
             // Leftovers from long before can be all over the place, but nothing needs those anymore.
             if (!RememberLoaded(patch, 0xFFFFFFFF) && !RememberLoaded(patch, FindUsedLater(cmd))) {
-                *(volatile u32*)&cmd->words.w0 = patch->words[0];
+                if (!sIsNext) {
+                    *(volatile u32*)&cmd->words.w0 = patch->words[0];
+                }
+                *GetFound(sWorld, cmd) = patch->nextFound;
                 sPatchCount--;
                 return;
             }
@@ -1937,8 +2051,13 @@ static void CutDL(PlayState* play, const Blast* blast, CARVE_CMD* gfx, s32 depth
         return;
     }
     for (i = 0; i < 6000; i++, gfx++) {
-        u32 w0 = gfx->words.w0;
-        u32 w1 = gfx->words.w1;
+        u32 words[2];
+        u32 w0;
+        u32 w1;
+
+        ReadCommand(gfx, words);
+        w0 = words[0];
+        w1 = words[1];
 
         switch (w0 >> 24) {
             case G_ENDDL:
@@ -1990,13 +2109,13 @@ static void CutDL(PlayState* play, const Blast* blast, CARVE_CMD* gfx, s32 depth
             }
             case G_TRI1:
                 if (!sHasMtx) {
-                    CutCommand(play, blast, gfx, 1);
+                    CutCommand(play, blast, gfx, words, 1);
                 }
                 break;
             case G_TRI2:
             case G_QUAD:
                 if (!sHasMtx) {
-                    CutCommand(play, blast, gfx, 2);
+                    CutCommand(play, blast, gfx, words, 2);
                 }
                 break;
             default:
@@ -2239,14 +2358,17 @@ static s32 CutDrawn(PlayState* play, Blast* blast) {
     }
     arg.patch = NewPatch(NULL);
     arg.blast = blast;
-    blast->isBuried = false;
-    if (parent != NULL) {
+    // Only the first time: the older hole it was made in can be filled up later, and then there's nothing to tell it by.
+    if ((blast->isBuried == BURIED_UNKNOWN) && (parent != NULL)) {
         // The other way around: from here to there. In between, everything turns around at every surface.
         sIsBuried = false;
         FindBetween(&toParent, &toParent);
-        blast->isBuried = IsBuried(&toParent, parent->isBuried);
+        blast->isBuried = IsBuried(&toParent, parent->isBuried == BURIED) ? BURIED : NOT_BURIED;
     }
-    sIsBuried = blast->isBuried;
+    if (blast->isBuried == BURIED_UNKNOWN) {
+        blast->isBuried = NOT_BURIED;
+    }
+    sIsBuried = blast->isBuried == BURIED;
     if (arg.patch != NULL) {
         arg.patch->material = blast->material;
         FindInside(AddDrawnInside, &arg);
@@ -2475,12 +2597,6 @@ static s32 GetScenePolyCount(PlayState* play) {
 }
 
 #define IGNORE_ALL ((COLPOLY_IGNORE_CAMERA | COLPOLY_IGNORE_ENTITY | COLPOLY_IGNORE_PROJECTILES) << 13)
-#define MAX_TAKEN 1200
-
-static s16 sTaken[MAX_TAKEN]; // From the area itself, with the flags they had
-static u16 sTakenFlags[MAX_TAKEN];
-static s32 sTakenCount;
-
 static s32 AddColPoly(Chunk* chunk, const Shape* shape, s32 a, s32 b, s32 c, u16 type, u16 flagsA, u16 flagsB) {
     s32 corners[3];
     ColPoly* poly;
@@ -2555,6 +2671,11 @@ static void KeepColPieces(Chunk* chunk, u16 type, u16 flagsA, u16 flagsB) {
 static void Chunk_Update(UNUSED Actor* thisx, UNUSED PlayState* play) {
 }
 
+static s32 PlaceChunk(PlayState* play, Chunk* chunk) {
+    chunk->actor.bgId = DynaPoly_SetBgActor(play, &play->colCtx.dyna, &chunk->actor.actor, &chunk->header);
+    return chunk->actor.bgId < BG_ACTOR_MAX;
+}
+
 static Chunk* FindChunk(PlayState* play, const Vec3f* center) {
     Chunk* best = NULL;
     f32 bestDist = 500.0f;
@@ -2582,6 +2703,10 @@ static Chunk* FindChunk(PlayState* play, const Vec3f* center) {
     for (i = 0; i < BG_ACTOR_MAX; i++) {
         free += !(play->colCtx.dyna.bgActorFlags[i] & BGACTOR_IN_USE);
     }
+    for (i = 0; sIsNext && (i < MAX_CHUNKS); i++) {
+        // These take the places of the ones that are there now.
+        free += sWorlds[sWorld == &sWorlds[0]].chunks[i].isUsed - sChunks[i].isUsed;
+    }
     if (free <= KEPT_FREE) {
         return NULL; // The game needs them for its own doors and platforms.
     }
@@ -2606,8 +2731,8 @@ static Chunk* FindChunk(PlayState* play, const Vec3f* center) {
             // With the same kinds of ground as the area itself
             chunk->header.surfaceTypeList = play->colCtx.colHeader->surfaceTypeList;
             chunk->header.bgCamList = play->colCtx.colHeader->bgCamList;
-            chunk->actor.bgId = DynaPoly_SetBgActor(play, &play->colCtx.dyna, actor, &chunk->header);
-            if (chunk->actor.bgId >= BG_ACTOR_MAX) {
+            chunk->actor.bgId = BG_ACTOR_MAX;
+            if (!sIsNext && !PlaceChunk(play, chunk)) {
                 return NULL;
             }
             chunk->isUsed = true;
@@ -2780,7 +2905,8 @@ static s32 CountVerts(void) {
 
     for (i = 0; i < MAX_CHUNKS; i++) {
         if (sChunks[i].isUsed) {
-            count += sChunks[i].header.numVertices;
+            // They are only counted when it's built, but there are almost as many of them.
+            count += sChunks[i].isDirty ? MAX(sChunks[i].count, sChunks[i].header.numVertices) : sChunks[i].header.numVertices;
         }
     }
     return count;
@@ -2826,7 +2952,7 @@ static void CutCollision(PlayState* play, const Blast* blast) {
     sWasCount = 0;
     sWasMin = sCutter.min;
     sWasMax = sCutter.max;
-    sIsBuried = blast->isBuried;
+    sIsBuried = blast->isBuried == BURIED;
     for (i = 0; i < sTakenCount; i++) {
         CollisionPoly* poly = &header->polyList[sTaken[i]];
         Vec3f pos[3];
@@ -3044,7 +3170,9 @@ s32 Carve_GetBgId(s32 bgId) {
         return bgId;
     }
     for (i = 0; i < MAX_CHUNKS; i++) {
-        if (sChunks[i].isUsed && (sChunks[i].actor.bgId == bgId)) {
+        const Chunk* chunk = &(sIsNext ? &sWorlds[sWorld == &sWorlds[0]] : sWorld)->chunks[i]; // The one that is there
+
+        if (chunk->isUsed && (chunk->actor.bgId == bgId)) {
             return BGCHECK_SCENE; // What's left of the area itself
         }
     }
@@ -3070,7 +3198,7 @@ RECOMP_HOOK("func_80834600") void Carve_OnCrushed(Player* this, UNUSED PlayState
 
 // Explosions
 
-static void ClearDrawn(void) {
+static void ClearTris(void) {
     s32 i;
 
     for (i = 0; i < MAX_TRIS; i++) {
@@ -3080,6 +3208,15 @@ static void ClearDrawn(void) {
     sFreeTri = 0;
     sTrisLeft = MAX_TRIS;
     sPatchCount = 0;
+    for (i = 0; i < NUM_FOUND; i++) {
+        sWorld->found[i] = -1;
+    }
+}
+
+static void ClearDrawn(void) {
+    s32 i;
+
+    ClearTris();
     // The other one, because the previous picture can still be busy with this one.
     sPool ^= 1;
     sPoolUsed = 0;
@@ -3088,7 +3225,7 @@ static void ClearDrawn(void) {
     }
 }
 
-static void ClearCollision(void) {
+static void ClearColPolys(void) {
     s32 i;
 
     for (i = 0; i < MAX_COL_POLYS; i++) {
@@ -3100,8 +3237,14 @@ static void ClearCollision(void) {
     for (i = 0; i < MAX_CHUNKS; i++) {
         sChunks[i].isUsed = false;
     }
-    GroundGrid_RemoveAll();
     sTakenCount = 0;
+}
+
+static void ClearCollision(void) {
+    s32 i;
+
+    ClearColPolys();
+    GroundGrid_RemoveAll();
     for (i = 0; i < MAX_BLASTS; i++) {
         sBlasts[i].isSolid = false;
     }
@@ -3192,6 +3335,10 @@ static void Prepare(void) {
     }
     sIsReady = true;
     MakeBalls();
+    sWorld = &sWorlds[1];
+    ClearTris();
+    ClearColPolys();
+    sWorld = &sWorlds[0];
     sBlastCount = 0;
     ClearDrawn();
     ClearCollision();
@@ -3229,8 +3376,11 @@ static s32 DoBlast(PlayState* play, Blast* blast) {
         blast->isSolid = true;
     }
     blast->isDrawn = true;
-    sIsBlank = false;
-    Destruction_ClearSoot(play, &blast->center, blast->radius);
+    if (!sIsNext) {
+        sIsBlank = false;
+        Destruction_ClearSoot(play, &blast->center, blast->radius);
+        Splatter_OnHole(&blast->center, blast->radius);
+    }
     return true;
 }
 
@@ -3244,6 +3394,19 @@ static s32 sNextFilled;
 static s32 sMustRedo;
 
 static void Restore(PlayState* play);
+
+// The same things about every hole as in Blast, but for the next one
+typedef struct {
+    u8 isDrawn;
+    u8 isSolid;
+    u8 isFine;
+    u8 isTried;
+    u8 isGone; // It won't be in the next one. Until then it's still there. HEARD_GONE if another player said so.
+} NextBlast;
+
+#define HEARD_GONE 2
+static NextBlast sNextBlasts[MAX_BLASTS];
+static s32 sIsMakingNext;
 
 static void RemoveBlast(s32 index, s32 isTold) {
     s32 i;
@@ -3261,6 +3424,7 @@ static void RemoveBlast(s32 index, s32 isTold) {
     sBlastCount--;
     for (i = index; i < sBlastCount; i++) {
         sBlasts[i] = sBlasts[i + 1];
+        sNextBlasts[i] = sNextBlasts[i + 1];
     }
 }
 
@@ -3286,7 +3450,7 @@ static s32 FindOldest(PlayState* play, s32 isHere) {
     s32 i;
 
     for (i = 0; i < sBlastCount; i++) {
-        if (((sBlasts[i].scene == play->sceneId) == isHere) && ((best < 0) || (sBlasts[i].time < sBlasts[best].time)) &&
+        if (!sNextBlasts[i].isGone && ((sBlasts[i].scene == play->sceneId) == isHere) && ((best < 0) || (sBlasts[i].time < sBlasts[best].time)) &&
             (!isHere || !IsNearAnyone(play, &sBlasts[i]))) {
             best = i;
         }
@@ -3294,38 +3458,75 @@ static s32 FindOldest(PlayState* play, s32 isHere) {
     return best;
 }
 
-// Everything once more, from what the area looked like at first
-static void Redo(PlayState* play) {
+static void SetTaken(PlayState* play, s32 isTaken) {
+    CollisionHeader* header = play->colCtx.colHeader;
     s32 i;
 
-    Restore(play);
-    sFlipFrame = play->gameplayFrames;
+    for (i = 0; i < sTakenCount; i++) {
+        header->polyList[sTaken[i]].flags_vIA = sTakenFlags[i] | (isTaken ? IGNORE_ALL : 0);
+    }
+}
+
+// Everything between two of these is about the other one.
+static void Switch(PlayState* play) {
+    s32 i;
+
+    SetTaken(play, false);
+    sWorld = &sWorlds[sWorld == &sWorlds[0]];
+    SetTaken(play, true);
+    sIsNext ^= 1;
     for (i = 0; i < sBlastCount; i++) {
-        if ((sBlasts[i].scene == play->sceneId) && (sBlasts[i].room == play->roomCtx.curRoom.num)) {
-            DoBlast(play, &sBlasts[i]);
-        }
+        Blast* blast = &sBlasts[i];
+        NextBlast* next = &sNextBlasts[i];
+        NextBlast was = *next;
+
+        next->isDrawn = blast->isDrawn;
+        next->isSolid = blast->isSolid;
+        next->isFine = blast->isFine;
+        blast->isDrawn = was.isDrawn;
+        blast->isSolid = was.isSolid;
+        blast->isFine = was.isFine;
     }
-    if (!sIsBlank) {
-        BuildAll(play);
-        UpdateCollision(play);
+}
+
+static void ForgetNext(void) {
+    s32 i;
+
+    if (sIsMakingNext) {
+        sIsMakingNext = false;
+        sWorld = &sWorlds[sWorld == &sWorlds[0]];
+        ClearTris();
+        ClearColPolys();
+        sWorld = &sWorlds[sWorld == &sWorlds[0]];
     }
-    Surface_Forget();
+    for (i = 0; i < MAX_BLASTS; i++) {
+        s32 isGone = sNextBlasts[i].isGone;
+
+        bzero(&sNextBlasts[i], sizeof(NextBlast));
+        sNextBlasts[i].isGone = isGone;
+    }
+}
+
+// Everything once more, from what the area looked like at first
+static void StartNext(void) {
+    ForgetNext();
+    sIsMakingNext = true;
 }
 
 // There's only room for so many holes in an area. Fills up some of the oldest, so that this doesn't happen every time.
-static s32 FillOldest(PlayState* play) {
+static void FillOldest(PlayState* play) {
     s32 here = 0;
     s32 count;
     s32 i;
 
-    if ((play->gameplayFrames - sFlipFrame) < 5) {
-        return false; // The previous picture may still be busy with the other pool.
+    if (sIsMakingNext) {
+        return;
     }
     for (i = 0; i < sBlastCount; i++) {
         here += sBlasts[i].scene == play->sceneId;
     }
     if (here < 8) {
-        return false; // Then something else is in the way.
+        return; // Then something else is in the way.
     }
     count = here / 4;
     for (i = 0; i < count; i++) {
@@ -3334,36 +3535,154 @@ static s32 FillOldest(PlayState* play) {
         if (oldest < 0) {
             break;
         }
-        RemoveBlast(oldest, true);
+        sNextBlasts[oldest].isGone = true;
     }
-    if (i == 0) {
-        return false;
+    if (i != 0) {
+        StartNext();
     }
-    Redo(play);
-    return !IsFull();
+}
+
+// There won't be room for many more, and the next one takes a while.
+static s32 IsAlmostFull(void) {
+    return (sBlastCount > (MAX_MADE - 10)) || (sColPolysLeft < (BLAST_POLYS + 900)) ||
+           (CountVerts() > (DYNA_VERTS - GAME_VERTS - 1300)) || (sTakenCount > (MAX_TAKEN - 300)) || (sTrisLeft < 2400) ||
+           (sPatchCount > (MAX_PATCHES - 240));
+}
+
+// From one update to the next, everything is replaced.
+static void UseNext(PlayState* play) {
+    World* old = sWorld;
+    s32 i;
+
+    sFlipFrame = play->gameplayFrames;
+    Switch(play);
+    sIsNext = false;
+    sIsMakingNext = false;
+    sPool ^= 1;
+    sPoolUsed = 0;
+    BuildAll(play);
+    for (i = 0; i < old->patchCount; i++) {
+        Patch* patch = &old->patches[i];
+
+        if ((patch->cmd != NULL) && (FindPatch(sWorld, patch->cmd) == NULL)) {
+            volatile u32* words = (volatile u32*)&patch->cmd->words;
+
+            words[0] = (u32)G_SPNOOP << 24;
+            words[1] = patch->words[1];
+            words[0] = patch->words[0];
+        }
+    }
+    for (i = 0; i < MAX_CHUNKS; i++) {
+        if (old->chunks[i].isUsed) {
+            DynaPoly_DeleteBgActor(play, &play->colCtx.dyna, old->chunks[i].actor.bgId);
+        }
+    }
+    GroundGrid_RemoveAll();
+    DynaPoly_UpdateContext(play, &play->colCtx.dyna);
+    for (i = 0; i < MAX_CHUNKS; i++) {
+        if (sChunks[i].isUsed) {
+            PlaceChunk(play, &sChunks[i]);
+            sChunks[i].isDirty = true;
+        }
+    }
+    UpdateCollision(play);
+    for (i = sBlastCount - 1; i >= 0; i--) {
+        if (sNextBlasts[i].isGone) {
+            Splatter_OnHole(&sBlasts[i].center, sBlasts[i].radius); // What was in it is below the ground now.
+            RemoveBlast(i, sNextBlasts[i].isGone != HEARD_GONE);
+        }
+    }
+    sIsBlank = (sPatchCount == 0) && (sTakenCount == 0);
+    sWorld = old;
+    ClearTris();
+    ClearColPolys();
+    sWorld = &sWorlds[old == &sWorlds[0]];
+    bzero(sNextBlasts, sizeof(sNextBlasts));
+    Surface_Forget();
+}
+
+// A few holes of the next one
+#define NEXT_TIME (OS_CPU_COUNTER / 1000 * 5)
+static void MakeNext(PlayState* play) {
+    u32 start = osGetCount();
+    s32 isDone = true;
+    s32 i;
+
+    Switch(play);
+    for (i = 0; i < sBlastCount; i++) {
+        Blast* blast = &sBlasts[i];
+        NextBlast* next = &sNextBlasts[i];
+
+        if (next->isTried || next->isGone || (blast->scene != play->sceneId) || (blast->room != play->roomCtx.curRoom.num)) {
+            continue;
+        }
+        if ((osGetCount() - start) > NEXT_TIME) {
+            isDone = false;
+            break;
+        }
+        next->isTried = true;
+        DoBlast(play, blast);
+    }
+    Switch(play);
+    if (!isDone || ((osGetCount() - start) > NEXT_TIME) || ((play->gameplayFrames - sFlipFrame) < 5)) {
+        return; // Or the previous picture may still be busy with the other pool.
+    }
+    for (i = 0; i < sBlastCount; i++) {
+        if (sNextBlasts[i].isGone && (sBlasts[i].scene == play->sceneId) && IsNearAnyone(play, &sBlasts[i])) {
+            return; // They could be in it.
+        }
+    }
+    UseNext(play);
+}
+
+// Almost the same hole once more is a lot of work for nothing, and the more there are in one place the longer each takes.
+static Blast* FindSame(s32 scene, const Vec3f* center, const Vec3f* normal, f32 radius, s32 isGround) {
+    s32 i;
+
+    for (i = 0; i < sBlastCount; i++) {
+        Blast* blast = &sBlasts[i];
+
+        if ((blast->scene == scene) && blast->isDrawn && !sNextBlasts[i].isGone && (blast->isGround == isGround) &&
+            (blast->radius > (radius * 0.85f)) && (Dot(&blast->normal, normal) > 0.8f) &&
+            (Math_Vec3f_DistXYZ(&blast->center, (Vec3f*)center) < (radius * (isGround ? 0.3f : 0.2f)))) {
+            return blast;
+        }
+    }
+    return NULL;
 }
 
 static Blast* AddBlast(PlayState* play, const Vec3f* center, const Vec3f* normal, f32 radius, f32 floorY, s32 material,
                        s32 isGround) {
-    Blast* blast;
+    Blast* blast = FindSame(play->sceneId, center, normal, radius, isGround);
 
-    if (sBlastCount >= MAX_BLASTS) {
+    if (blast != NULL) {
+        sRimCount = 0;
+        return blast;
+    }
+    if (sBlastCount >= MAX_MADE) {
         s32 oldest = FindOldest(play, false);
 
         if (oldest >= 0) {
             RemoveBlast(oldest, true);
         }
     }
-    if (((sBlastCount >= MAX_BLASTS) || IsFull()) && !FillOldest(play)) {
+    if (IsAlmostFull()) {
+        FillOldest(play);
+    }
+    if ((sBlastCount >= MAX_MADE) || IsFull()) {
         return NULL;
     }
+    bzero(&sNextBlasts[sBlastCount], sizeof(NextBlast));
     blast = &sBlasts[sBlastCount++];
     blast->scene = play->sceneId;
     blast->room = play->roomCtx.curRoom.num;
     blast->material = material;
     blast->isGround = isGround;
     blast->isDrawn = blast->isSolid = false;
-    blast->seed = (u32)(Rand_ZeroOne() * 65535.0f) + (play->gameplayFrames * 65537);
+    blast->isBuried = BURIED_UNKNOWN;
+    // The same shape in every game
+    blast->seed = ((u32)(s32)(center->x * 0.25f) * 73856093U) ^ ((u32)(s32)(center->y * 0.25f) * 19349663U) ^
+                  ((u32)(s32)(center->z * 0.25f) * 83492791U);
     blast->time = Respawn_GetTime();
     blast->center = *center;
     blast->normal = *normal;
@@ -3431,9 +3750,10 @@ s32 Carve_GetRim(Vec3f** rim) {
 
 // Puts everything back
 static void Restore(PlayState* play) {
-    CollisionHeader* header = play->colCtx.colHeader;
     s32 i;
 
+    sMustRedo |= sIsMakingNext;
+    ForgetNext();
     for (i = 0; i < sPatchCount; i++) {
         Patch* patch = &sPatches[i];
 
@@ -3445,9 +3765,7 @@ static void Restore(PlayState* play) {
             words[0] = patch->words[0];
         }
     }
-    for (i = 0; i < sTakenCount; i++) {
-        header->polyList[sTaken[i]].flags_vIA = sTakenFlags[i];
-    }
+    SetTaken(play, false);
     for (i = 0; i < MAX_CHUNKS; i++) {
         if (sChunks[i].isUsed) {
             DynaPoly_DeleteBgActor(play, &play->colCtx.dyna, sChunks[i].actor.bgId);
@@ -3461,12 +3779,15 @@ static void Restore(PlayState* play) {
 }
 
 static s32 sHasNews; // Another player made a hole here before we came.
+static s32 sIsSuspended; // Everything was put back for a moment, and has to come back at once.
 
 // Expects that the area is there, and that no other part of it is being loaded.
 void Carve_Update(PlayState* play) {
     Room* room = &play->roomCtx.curRoom;
     s32 isNew = false;
     s32 isOn = Carve_IsEnabled();
+    s32 isLate = false;
+    u32 start = osGetCount();
     s32 i;
 
     Prepare();
@@ -3486,6 +3807,8 @@ void Carve_Update(PlayState* play) {
     if (!sIsOn || (sRoom != room->segment) || (sRoomNum != room->num)) {
         if (sIsOn && (sRoomNum >= 0)) {
             // The other room is gone, but its walls would still be there.
+            sMustRedo |= sIsMakingNext;
+            ForgetNext();
             ClearDrawn();
         }
         sIsOn = true;
@@ -3493,9 +3816,12 @@ void Carve_Update(PlayState* play) {
         sRoomNum = room->num;
         isNew = true;
     }
-    if (sMustRedo && ((play->gameplayFrames - sFlipFrame) >= 5)) {
-        sMustRedo = sHasNews = false;
-        Redo(play);
+    if (sMustRedo) {
+        sMustRedo = false;
+        StartNext();
+    }
+    if (sIsMakingNext && !isNew) {
+        MakeNext(play);
         return;
     }
     if (sHasNews && MakeRoom(play)) {
@@ -3510,17 +3836,23 @@ void Carve_Update(PlayState* play) {
 
         if ((blast->scene == play->sceneId) && (blast->room == room->num) && !blast->isDrawn) {
             if (IsFull()) {
-                if (FillOldest(play)) {
-                    return; // That did all of them.
-                }
+                FillOldest(play);
                 break;
             }
-            DoBlast(play, blast);
+            if (!sIsSuspended && ((osGetCount() - start) > (OS_CPU_COUNTER / 1000 * 15))) {
+                isLate = true;
+                break;
+            }
+            // What is behind a wall decides whether it can be broken, so everything has to be there.
+            if (DoBlast(play, blast)) {
+                UpdateCollision(play);
+            }
         }
     }
+    sIsSuspended = false;
+    sHasNews |= isLate;
     if (!sIsBlank) {
         BuildAll(play);
-        UpdateCollision(play);
         Surface_Forget();
     }
 }
@@ -3614,14 +3946,23 @@ void Carve_Suspend(PlayState* play) {
     if (sIsOn && !sIsBlank) {
         Restore(play);
         sIsOn = false;
+        sIsSuspended = true;
     }
 }
 
 // The area is left. The game loads it again as it was.
 void Carve_Reset(void) {
+    s32 i;
+
     if (!sIsReady) {
         return;
     }
+    for (i = sBlastCount - 1; i >= 0; i--) {
+        if (sNextBlasts[i].isGone) {
+            RemoveBlast(i, sNextBlasts[i].isGone != HEARD_GONE);
+        }
+    }
+    ForgetNext();
     ClearDrawn();
     ClearCollision();
     sIsBlank = true;
@@ -3635,8 +3976,10 @@ void Carve_Forget(u32 time) {
     s32 count = 0;
     s32 i;
 
+    ForgetNext();
     for (i = 0; i < sBlastCount; i++) {
         if (sBlasts[i].time <= time) {
+            sNextBlasts[count] = sNextBlasts[i];
             sBlasts[count++] = sBlasts[i];
         }
     }
@@ -3644,6 +3987,8 @@ void Carve_Forget(u32 time) {
 }
 
 void Carve_ForgetAll(void) {
+    ForgetNext();
+    bzero(sNextBlasts, sizeof(sNextBlasts));
     sBlastCount = 0;
     bzero(sFilled, sizeof(sFilled));
 }
@@ -3658,7 +4003,7 @@ void Carve_Tell(void) {
     s32 i;
 
     for (i = 0; sIsReady && (i < sBlastCount); i++) {
-        if ((sBlasts[i].wait == 0) && Link_CanTell(sBlasts[i].known)) {
+        if ((sBlasts[i].wait == 0) && !sNextBlasts[i].isGone && Link_CanTell(sBlasts[i].known)) {
             Blast news = sBlasts[i];
 
             sBlasts[i].known |= gLinkTell;
@@ -3673,6 +4018,8 @@ void Carve_Tell(void) {
         }
     }
 }
+
+static Blast* FindSame(s32 scene, const Vec3f* center, const Vec3f* normal, f32 radius, s32 isGround);
 
 void Carve_Learn(PlayState* play, void* data, s32 bytes) {
     Blast* news = data;
@@ -3690,27 +4037,30 @@ void Carve_Learn(PlayState* play, void* data, s32 bytes) {
         if ((sBlasts[i].scene == news->scene) && (sBlasts[i].isGround == news->isGround) &&
             (fabsf(sBlasts[i].center.x - news->center.x) < reach) && (fabsf(sBlasts[i].center.y - news->center.y) < reach) &&
             (fabsf(sBlasts[i].center.z - news->center.z) < reach)) {
-            if (news->material == MATERIAL_FILLED) {
-                RemoveBlast(i, false);
-                sMustRedo |= news->scene == play->sceneId;
+            if ((news->material == MATERIAL_FILLED) && !sNextBlasts[i].isGone) {
+                if (news->scene == play->sceneId) {
+                    sNextBlasts[i].isGone = HEARD_GONE;
+                    sMustRedo = true;
+                } else {
+                    RemoveBlast(i, false);
+                }
             }
             return;
         }
     }
-    if (news->material == MATERIAL_FILLED) {
-        return;
+    if ((news->material == MATERIAL_FILLED) ||
+        (FindSame(news->scene, &news->center, &news->normal, news->radius, news->isGround) != NULL)) {
+        return; // Or almost the same one was made here.
     }
     if (sBlastCount >= MAX_BLASTS) {
         i = FindOldest(play, false);
         if (i < 0) {
-            i = FindOldest(play, true);
-            sMustRedo = true;
-        }
-        if (i < 0) {
-            return;
+            FillOldest(play);
+            return; // They have too many as well, so some will be filled up there too.
         }
         RemoveBlast(i, true);
     }
+    bzero(&sNextBlasts[sBlastCount], sizeof(NextBlast));
     sBlasts[sBlastCount] = *news;
     sBlasts[sBlastCount].isDrawn = sBlasts[sBlastCount].isSolid = false;
     sBlasts[sBlastCount++].known = 0xFF;

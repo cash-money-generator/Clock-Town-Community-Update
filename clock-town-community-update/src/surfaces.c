@@ -575,18 +575,162 @@ s32 Surface_IsSeenBetween(PlayState* play, const Vec3f* from, const Vec3f* to) {
     return FindDrawn(from, &dir, 0.0f, length, 0.0f, NULL, &dist, &normal);
 }
 
+static s16 sBelow[MAX_NEAR]; // What a stain could be on
+static s32 sBelowCount;
+
+static void FindBelow(const Vec3f* min, const Vec3f* max, const Vec3f* normal) {
+    s32 i;
+
+    sBelowCount = 0;
+    for (i = 0; (i < sCount) && (sBelowCount < MAX_NEAR); i++) {
+        if (((i % BOX_TRIANGLES) == 0) && !Touches(&sBoxes[i / BOX_TRIANGLES], min, max)) {
+            i += BOX_TRIANGLES - 1;
+            continue;
+        }
+        if (!sTriangles[i].isClear && (fabsf(Dot(&sNormals[i], normal)) > 0.8f)) {
+            const Triangle* triangle = &sTriangles[i];
+            s32 k;
+
+            for (k = 0; k < 3; k++) {
+                if ((MIN(MIN(triangle->pos[0][k], triangle->pos[1][k]), triangle->pos[2][k]) > (&max->x)[k]) ||
+                    (MAX(MAX(triangle->pos[0][k], triangle->pos[1][k]), triangle->pos[2][k]) < (&min->x)[k])) {
+                    break;
+                }
+            }
+            if (k == 3) {
+                sBelow[sBelowCount++] = i;
+            }
+        }
+    }
+}
+
+// Something can stick out through a stain a bit, but there can hardly be any air below it.
+static s32 IsOnSomething(const Vec3f* at, const Vec3f* normal, f32 gap) {
+    s32 i;
+
+    for (i = 0; i < sBelowCount; i++) {
+        const Triangle* triangle = &sTriangles[sBelow[i]];
+        const Vec3f* n = &sNormals[sBelow[i]];
+        Vec3f offset;
+        f32 above;
+
+        offset.x = at->x - triangle->pos[0][0];
+        offset.y = at->y - triangle->pos[0][1];
+        offset.z = at->z - triangle->pos[0][2];
+        above = Dot(&offset, n);
+        if (Dot(n, normal) < 0.0f) {
+            above = -above;
+        }
+        if ((above < gap) && (above > (-2.0f * gap) - 1.0f) && IsWithin(triangle, n, at, 0.7f)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// What is left of a stain when a part of what it was on is gone: the largest part of it that has something below it.
+// left is where it starts and ends in both directions, from 0 to 1. Returns how much of it that is.
+#define CROP_STEPS 8
+f32 Surface_CropStain(PlayState* play, const Vec3f corners[4], f32 left[2][2]) {
+    u8 isGood[CROP_STEPS + 1][CROP_STEPS + 1];
+    s32 best = 0;
+    s32 isAll = true;
+    Vec3f min = corners[0];
+    Vec3f max = corners[0];
+    Vec3f a;
+    Vec3f b;
+    Vec3f normal;
+    f32 length;
+    s32 i;
+    s32 k;
+    s32 u0;
+    s32 u1;
+    s32 v0;
+    s32 v1;
+
+    left[0][0] = left[1][0] = 0.0f;
+    left[0][1] = left[1][1] = 1.0f;
+    if (!IsReady(play)) {
+        return 1.0f;
+    }
+    for (i = 1; i < 4; i++) {
+        for (k = 0; k < 3; k++) {
+            (&min.x)[k] = MIN((&min.x)[k], (&corners[i].x)[k]);
+            (&max.x)[k] = MAX((&max.x)[k], (&corners[i].x)[k]);
+        }
+    }
+    for (k = 0; k < 3; k++) {
+        (&min.x)[k] -= 4.0f;
+        (&max.x)[k] += 4.0f;
+        (&a.x)[k] = (&corners[1].x)[k] - (&corners[0].x)[k];
+        (&b.x)[k] = (&corners[3].x)[k] - (&corners[0].x)[k];
+    }
+    normal.x = (a.y * b.z) - (a.z * b.y);
+    normal.y = (a.z * b.x) - (a.x * b.z);
+    normal.z = (a.x * b.y) - (a.y * b.x);
+    length = sqrtf(Dot(&normal, &normal));
+    if (length < 0.01f) {
+        return 1.0f; // Gone already
+    }
+    normal.x /= length;
+    normal.y /= length;
+    normal.z /= length;
+    if (normal.y < -0.5f) {
+        normal.x = -normal.x;
+        normal.y = -normal.y;
+        normal.z = -normal.z;
+    }
+    FindBelow(&min, &max, &normal);
+    for (i = 0; i <= CROP_STEPS; i++) {
+        for (k = 0; k <= CROP_STEPS; k++) {
+            f32 u = (f32)i / CROP_STEPS;
+            f32 v = (f32)k / CROP_STEPS;
+            Vec3f at;
+
+            // There is nothing in the corners of the pictures.
+            if ((SQ(u - 0.5f) + SQ(v - 0.5f)) > SQ(0.5f)) {
+                isGood[i][k] = 2;
+                continue;
+            }
+            at.x = corners[0].x + (a.x * u) + (b.x * v);
+            at.y = corners[0].y + (a.y * u) + (b.y * v);
+            at.z = corners[0].z + (a.z * u) + (b.z * v);
+            isGood[i][k] = IsOnSomething(&at, &normal, 2.2f);
+            isAll &= isGood[i][k] != 0;
+        }
+    }
+    if (isAll) {
+        return 1.0f;
+    }
+    for (u0 = 0; u0 < CROP_STEPS; u0++) {
+        for (v0 = 0; v0 < CROP_STEPS; v0++) {
+            s32 end = CROP_STEPS;
+
+            for (u1 = u0; u1 <= CROP_STEPS; u1++) {
+                for (v1 = v0; (v1 <= end) && isGood[u1][v1]; v1++) {}
+                end = v1 - 1;
+                if (((u1 - u0) * (end - v0)) > best) {
+                    best = (u1 - u0) * (end - v0);
+                    left[0][0] = (f32)u0 / CROP_STEPS;
+                    left[0][1] = (f32)u1 / CROP_STEPS;
+                    left[1][0] = (f32)v0 / CROP_STEPS;
+                    left[1][1] = (f32)end / CROP_STEPS;
+                }
+            }
+        }
+    }
+    return (f32)best / SQ(CROP_STEPS);
+}
+
 // Makes a stain small enough not to hang over an edge. It's stretched along "down" and starts at pos. Returns false if
 // there isn't any room for it.
 s32 Surface_FitStain(PlayState* play, Vec3f* pos, Vec3f* normal, Vec3f* down, f32* size, f32* stretch) {
-    static const f32 sSizes[] = { 1.0f, 1.0f, 0.62f, 0.38f, 0.2f };
-    static s16 sNear[MAX_NEAR];
+    static const f32 sSizes[] = { 1.0f, 1.0f, 0.8f, 0.62f, 0.48f, 0.36f, 0.26f, 0.18f };
     f32 room = *size * ((*stretch * 2.4f) + 0.4f);
     Vec3f min;
     Vec3f max;
     Vec3f side;
-    s32 count = 0;
     s32 step;
-    s32 i;
     s32 k;
 
     if (!IsReady(play)) {
@@ -598,18 +742,7 @@ s32 Surface_FitStain(PlayState* play, Vec3f* pos, Vec3f* normal, Vec3f* down, f3
     max.x = pos->x + room;
     max.y = pos->y + room;
     max.z = pos->z + room;
-    for (i = 0; (i < sCount) && (count < MAX_NEAR); i++) {
-        if (((i % BOX_TRIANGLES) == 0) && !Touches(&sBoxes[i / BOX_TRIANGLES], &min, &max)) {
-            i += BOX_TRIANGLES - 1;
-            continue;
-        }
-        if (fabsf(Dot(&sNormals[i], normal)) > 0.8f) {
-            sNear[count++] = i;
-        }
-    }
-    if (count == MAX_NEAR) {
-        return true; // Too many details to tell
-    }
+    FindBelow(&min, &max, normal);
     side.x = (normal->y * down->z) - (normal->z * down->y);
     side.y = (normal->z * down->x) - (normal->x * down->z);
     side.z = (normal->x * down->y) - (normal->y * down->x);
@@ -617,33 +750,24 @@ s32 Surface_FitStain(PlayState* play, Vec3f* pos, Vec3f* normal, Vec3f* down, f3
     for (step = 0; step < ARRAY_COUNT(sSizes); step++) {
         f32 tried = *size * sSizes[step];
         f32 length = (step == 0) ? *stretch : MIN(*stretch, 1.0f);
-        f32 gap = 2.0f + (tried * 0.12f);
+        f32 gap = 1.4f + (tried * 0.03f);
+        s32 points = (tried < 4.0f) ? 8 : 25; // Around the edge, halfway and in the middle
 
-        for (k = 0; k < 8; k++) {
-            f32 x = Math_SinS(k * 0x2000) * tried * 1.3f;
-            f32 y = (Math_CosS(k * 0x2000) * tried * length * 1.3f) + (tried * (length - 1.0f));
+        for (k = 0; k < points; k++) {
+            f32 reach = (points == 8) ? 1.3f : (k < 16) ? 1.55f : (k < 24) ? 0.8f : 0.0f;
+            s32 angle = ((points == 8) || (k >= 16)) ? (k * 0x2000) : (k * 0x1000);
+            f32 x = Math_SinS(angle) * tried * reach;
+            f32 y = (Math_CosS(angle) * tried * length * reach) + (tried * (length - 1.0f));
             Vec3f at;
 
             at.x = pos->x + (side.x * x) + (down->x * y);
             at.y = pos->y + (side.y * x) + (down->y * y);
             at.z = pos->z + (side.z * x) + (down->z * y);
-            for (i = 0; i < count; i++) {
-                const Triangle* triangle = &sTriangles[sNear[i]];
-                const Vec3f* n = &sNormals[sNear[i]];
-                Vec3f offset;
-
-                offset.x = at.x - triangle->pos[0][0];
-                offset.y = at.y - triangle->pos[0][1];
-                offset.z = at.z - triangle->pos[0][2];
-                if ((fabsf(Dot(&offset, n)) < gap) && IsWithin(triangle, n, &at, 0.7f)) {
-                    break;
-                }
-            }
-            if (i == count) {
-                break; // Nothing below this edge
+            if (!IsOnSomething(&at, normal, gap)) {
+                break;
             }
         }
-        if (k == 8) {
+        if (k == points) {
             *size = tried;
             *stretch = length;
             return true;

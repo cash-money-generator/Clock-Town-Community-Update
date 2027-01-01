@@ -216,6 +216,7 @@ static struct {
 
 // What was seen last
 static Variety sFrontMoves;
+static s32 sWasBackstab; // The next one from behind is another one, for which they turn around.
 static Variety sBatMoves;
 static Variety sBlows; // The ways of MOVE_MOUTH
 
@@ -237,6 +238,10 @@ s32 Execution_IsEnabled(void) {
 s32 Execution_IsActive(void) {
     return (sExec.victim != NULL) || Grab_IsActive() || Izuna_IsActive() || GunExec_IsActive() || Burrow_IsActive() ||
            Sprout_IsFeeding();
+}
+
+s32 Execution_IsPublic(void) {
+    return (sExec.victim != NULL) || Izuna_IsActive() || GunExec_IsActive(); // The others do it themselves
 }
 
 void Execution_Reset(void) {
@@ -875,7 +880,7 @@ s32 Execution_TryStart(PlayState* play, Player* player, Actor* actor, Collider* 
 
         Variety_Use(&sBatMoves, swing);
         sExec.moveId = MOVE_BAT_SMASH + swing;
-    } else if (fromBehind) {
+    } else if (fromBehind && !sWasBackstab) {
         sExec.moveId = MOVE_BACKSTAB;
     } else {
         s32 count = Dismember_IsEnabled() ? MOVE_BACKSTAB : MOVE_DECAPITATE;
@@ -888,6 +893,7 @@ s32 Execution_TryStart(PlayState* play, Player* player, Actor* actor, Collider* 
         Variety_Use(&sFrontMoves, sExec.moveId);
         data->baseRot.y = actor->yawTowardsPlayer;
     }
+    sWasBackstab = sExec.moveId == MOVE_BACKSTAB;
     sExec.move = &sMoves[sExec.moveId];
 
     // Stand at the right distance, unless there's a wall or a ledge there.

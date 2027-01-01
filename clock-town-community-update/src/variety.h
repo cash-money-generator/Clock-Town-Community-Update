@@ -5,7 +5,7 @@
 
 // Picks animations so that the same ones don't come back soon.
 
-#define VARIETY_MAX 8
+#define VARIETY_MAX 16 // More than any list of them has
 
 typedef struct {
     u32 used[VARIETY_MAX]; // When each of them was seen last, 0 for never

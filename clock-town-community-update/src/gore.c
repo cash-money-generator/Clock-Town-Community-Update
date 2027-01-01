@@ -743,6 +743,20 @@ void Gore_ForgetAll(void) {
 }
 
 // What they were on is gone, so they fall.
+// What was lying there falls down.
+void Gore_OnHole(Vec3f* pos, f32 radius) {
+    s32 i;
+
+    for (i = 0; i < MAX_GORE; i++) {
+        Gore* gore = &sGore[i];
+
+        if (((gore->state == GORE_REST) || (gore->state == GORE_STUCK)) && (gore->scene == sScene) && (Math_Vec3f_DistXYZ(&gore->pos, pos) < (radius * 1.15f))) {
+            LetGo(gore, 1.0f);
+            gore->bounces = 1;
+        }
+    }
+}
+
 void Gore_RemoveInside(Vec3f* min, Vec3f* max) {
     s32 i;
 

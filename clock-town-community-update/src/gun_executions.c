@@ -139,6 +139,7 @@ static Shown sShown[LINK_PEERS + 1]; // The last one is our own.
 #define OWN (&sShown[LINK_PEERS])
 
 static Variety sStyles[GUN_MAX];
+static s32 sLastMove = -1; // Never twice in a row. Until he has done another one, with any weapon, B only reloads.
 
 static f32 Ease(f32 x) {
     x = CLAMP(x, 0.0f, 1.0f);
@@ -1054,7 +1055,7 @@ static u32 GetMoves(PlayState* play, Actor* victim, s32 gun, s32 ammo) {
     for (i = 0; i < MOVE_MAX; i++) {
         const MoveNeeds* needs = &sNeeds[i];
 
-        if ((sMoves[i].gun != gun) || (ammo < needs->bullets) || (room < needs->room) || !HasRoom(play, 0, needs->behind) ||
+        if ((sMoves[i].gun != gun) || (i == sLastMove) || (ammo < needs->bullets) || (room < needs->room) || !HasRoom(play, 0, needs->behind) ||
             ((i == MOVE_SKY) && !Reactions_HasHands(victim)) || // Needs hands to catch it with
             // Children and the like can't be cut in half.
             ((i == MOVE_HALVES) && (!Dismember_IsEnabled() || (GetHeight(play, victim) < 45.0f)))) {
@@ -1161,6 +1162,7 @@ s32 GunExec_TryStart(PlayState* play, Player* player, s32 gun, s32 ammo) {
     }
     sExec.move = Variety_Pick(&sStyles[gun], possible);
     Variety_Use(&sStyles[gun], sExec.move);
+    sLastMove = sExec.move;
     sExec.frame = sExec.start = isDowned ? sNeeds[sExec.move].skip : 0;
     while ((sExec.nextHit < sMoves[sExec.move].hitCount) && (sMoves[sExec.move].hits[sExec.nextHit].t <= sExec.start)) {
         sExec.nextHit++;
@@ -1213,6 +1215,9 @@ void GunExec_PostUpdate(PlayState* play) {
     static Vec3f sStill;
     s32 i;
 
+    if (Execution_IsActive() && !GunExec_IsActive()) {
+        sLastMove = -1;
+    }
     for (i = 0; i <= LINK_PEERS; i++) {
         Shown* shown = &sShown[i];
 

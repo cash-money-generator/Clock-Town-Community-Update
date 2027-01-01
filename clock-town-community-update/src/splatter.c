@@ -465,6 +465,120 @@ void Splatter_RemoveInside(Vec3f* min, Vec3f* max) {
     }
 }
 
+// New holes, where stains could be in the air now
+u32 osGetCount(void);
+
+#define MAX_HOLES 12
+#define HOLE_TIME (3 * 46875) // 3 ms
+typedef struct {
+    Vec3f pos;
+    f32 radius;
+} Hole;
+
+static Hole sHoles[MAX_HOLES];
+static s32 sHoleCount;
+static s32 sHoleBatch;
+
+void Splatter_OnHole(Vec3f* pos, f32 radius) {
+    Hole* hole;
+
+    Gore_OnHole(pos, radius);
+    if (sHoleCount < MAX_HOLES) {
+        hole = &sHoles[sHoleCount++];
+        hole->pos = *pos;
+        hole->radius = radius;
+        return;
+    }
+    hole = &sHoles[MAX_HOLES - 1];
+    hole->radius = MAX(hole->radius, Math_Vec3f_DistXYZ(&hole->pos, pos) + radius);
+}
+
+static void CropStain(PlayState* play, SplatBatch* batch, Vtx* vtx, Hole* hole) {
+    Vtx was[SHAPE_VERTS];
+    Vec3f corners[SHAPE_VERTS];
+    Vec3f middle;
+    f32 left[2][2];
+    f32 part;
+    s32 i;
+    s32 k;
+
+    for (i = 0; i < SHAPE_VERTS; i++) {
+        was[i] = vtx[i];
+        corners[i].x = batch->origin.x + (vtx[i].v.ob[0] / BATCH_SCALE);
+        corners[i].y = batch->origin.y + (vtx[i].v.ob[1] / BATCH_SCALE);
+        corners[i].z = batch->origin.z + (vtx[i].v.ob[2] / BATCH_SCALE);
+    }
+    middle.x = (corners[0].x + corners[2].x) * 0.5f;
+    middle.y = (corners[0].y + corners[2].y) * 0.5f;
+    middle.z = (corners[0].z + corners[2].z) * 0.5f;
+    if (Math_Vec3f_DistXYZ(&middle, &hole->pos) > ((hole->radius * 1.3f) + Math_Vec3f_DistXYZ(&middle, &corners[0]))) {
+        return;
+    }
+    part = Surface_CropStain(play, corners, left);
+    if (part >= 1.0f) {
+        return;
+    }
+    if (part < 0.7f) {
+        ForgetPool(batch, vtx);
+    }
+    if (part < 0.2f) {
+        HideStain(vtx);
+        return;
+    }
+    for (i = 0; i < SHAPE_VERTS; i++) {
+        f32 u = left[0][(i == 1) || (i == 2)];
+        f32 v = left[1][i >= 2];
+
+        for (k = 0; k < 3; k++) {
+            vtx[i].v.ob[k] = was[0].v.ob[k] + ((was[1].v.ob[k] - was[0].v.ob[k]) * u) + ((was[3].v.ob[k] - was[0].v.ob[k]) * v);
+        }
+        for (k = 0; k < 2; k++) {
+            vtx[i].v.tc[k] = was[0].v.tc[k] + ((was[1].v.tc[k] - was[0].v.tc[k]) * u) + ((was[3].v.tc[k] - was[0].v.tc[k]) * v);
+        }
+    }
+}
+
+static void CheckHoles(PlayState* play) {
+    u32 start = osGetCount();
+    s32 i;
+
+    while (sHoleCount > 0) {
+        Hole* hole = &sHoles[0];
+
+        // The ones that are still spreading are done at once, so that there's only one kind to look at.
+        for (i = 0; (sHoleBatch == 0) && (i < sSplatCount); i++) {
+            Splat* splat = &sSplats[i];
+            Vec3f pos = { splat->mtx.xw, splat->mtx.yw, splat->mtx.zw };
+
+            if ((splat->targetSize > 0.0f) && (Math_Vec3f_DistXYZ(&pos, &hole->pos) <
+                ((hole->radius * 1.3f) + (splat->targetSize * 2.4f * MAX(splat->targetStretch, 1.0f))))) {
+                DrySplat(splat);
+                splat->size = splat->targetSize = splat->puddle = splat->flow = 0.0f;
+                splat->stretch = splat->targetStretch;
+            }
+        }
+        for (; sHoleBatch < MAX_BATCHES; sHoleBatch++) {
+            SplatBatch* batch = &sBatches[sHoleBatch];
+
+            if ((batch->count == 0) || (batch->scene != play->sceneId) ||
+                (Math_Vec3f_DistXYZ(&batch->origin, &hole->pos) > (batch->radius + (hole->radius * 1.3f)))) {
+                continue;
+            }
+            if ((osGetCount() - start) > HOLE_TIME) {
+                return;
+            }
+            for (i = 0; i < batch->count; i++) {
+                CropStain(play, batch, batch->vtx[i], hole);
+            }
+        }
+        sHoleBatch = 0;
+        sHoleCount--;
+        for (i = 0; i < sHoleCount; i++) {
+            sHoles[i] = sHoles[i + 1];
+        }
+    }
+}
+
 static f32 GetDryness(u32 time) {
     return CLAMP(((f32)(s32)(Respawn_GetTime() - time) - DRY_START) / DRY_TIME, 0.0f, 1.0f);
 }
@@ -1567,6 +1681,7 @@ void Splatter_Update(PlayState* play) {
     sNextSplat %= sLevel->splats;
     sNextDrop %= sLevel->drops;
 
+    CheckHoles(play);
     for (i = 0; i < sSplatCount; i++) {
         Splat* splat = &sSplats[i];
 

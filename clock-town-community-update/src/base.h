@@ -284,9 +284,11 @@ void Surface_Forget(void);
 s32 Surface_LineTest(PlayState* play, Vec3f* from, Vec3f* to, Vec3f* hit, CollisionPoly** poly, s32* bgId, s32 isShot,
                      s32* isDrawn);
 s32 Surface_FitStain(PlayState* play, Vec3f* pos, Vec3f* normal, Vec3f* down, f32* size, f32* stretch);
+f32 Surface_CropStain(PlayState* play, const Vec3f corners[4], f32 left[2][2]);
 s32 Surface_IsSeenBetween(PlayState* play, const Vec3f* from, const Vec3f* to);
 s32 Surface_IsInAir(PlayState* play, Vec3f* from, Vec3f* to, f32* dist, Vec3f* normal);
 void Splatter_RemoveInside(Vec3f* min, Vec3f* max);
+void Splatter_OnHole(Vec3f* pos, f32 radius); // There's a new hole, so nothing can be left hanging over it.
 void Splatter_Spray(Vec3f* pos, s32 count, f32 speed, f32 up, f32 size);
 void Splatter_Jet(Vec3f* pos, s16 yaw, s32 count, f32 speed, f32 up, f32 size);
 void Splatter_Chunks(Vec3f* pos, s32 count, f32 speed);
@@ -448,6 +450,8 @@ void Reactions_Down(PlayState* play, Actor* actor);
 void Reactions_GetChestPos(Actor* actor, Vec3f* pos);
 void Reactions_Alarm(PlayState* play, Player* player, Actor* victim);
 void Reactions_AlarmLater(Actor* victim);
+s32 Reactions_HasAlarm(void);
+s32 Execution_IsPublic(void); // One that scares everyone who sees it, from start to end
 void Reactions_UpdateAlarm(PlayState* play, Player* player);
 void Reactions_HearShot(PlayState* play, Player* player, Vec3f* pos);
 void Reactions_SeeGun(PlayState* play, Player* player, Vec3f* from, Vec3f* dir); // Every frame while he aims

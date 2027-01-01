@@ -620,12 +620,10 @@ static void PoseMove(const MoveData* move, f32 t, const MoveKey* key, Vec3s* joi
         } else {
             Vec3f fingers;
 
-            // Fingers go on along the arm, or up when he warms his hands
+            // Fingers go on along the arm, or a bit up when he warms his hands. A wrist doesn't bend all the way.
             Bend(&from, &to, shape->upperArm, shape->forearm + (shape->hand * (1.0f - key->palms)), &pole, -1.0f, &first, &second);
             fingers = second.x;
-            AddScaled(&fingers, &fingers, -key->palms);
-            AddScaled(&fingers, &sWorld.y, key->palms);
-            AddScaled(&fingers, &sWorld.z, key->palms * 0.2f);
+            AddScaled(&fingers, &sWorld.y, key->palms * 0.6f);
             Normalize(&fingers);
             end.y = fingers;
             end.z = sWorld.x; // Palms to each other, or ahead

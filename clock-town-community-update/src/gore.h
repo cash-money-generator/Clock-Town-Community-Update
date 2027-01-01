@@ -12,6 +12,7 @@ void Gore_Draw(PlayState* play, f32 brightness, f32 distance);
 void Gore_Reset(void);
 void Gore_Forget(u32 time);
 void Gore_ForgetAll(void);
+void Gore_OnHole(Vec3f* pos, f32 radius);
 void Gore_RemoveInside(Vec3f* min, Vec3f* max);
 
 // What they leave behind

@@ -1199,11 +1199,11 @@ static void ClearSpokes(Crater* crater, u8* isGone) {
     }
 }
 
-// The black around a real hole, with long points away from it. A hole isn't round, so its edge is looked for.
+// The dust and dirt around a real hole, which gets thinner in long points away from it. A hole isn't round, so its edge is looked for.
 static void AddSoot(PlayState* play, Vec3f* pos, CollisionPoly* poly, f32 radius) {
     static f32 sBeyond[RINGS] = { 0.0f, 0.0f, 0.0f, 0.32f, 0.85f }; // From the edge
-    static u8 sAlpha[RINGS] = { 0, 0, 215, 120, 0 };
-    static Color_RGB8 sBlack = { 16, 13, 11 };
+    static u8 sAlpha[RINGS] = { 0, 0, 84, 38, 0 };
+    static Color_RGB8 sBlack = { 46, 37, 29 };
     Crater* crater;
     Vec3f normal;
     Vec3f side;
@@ -3184,6 +3184,64 @@ void Destruction_ClearSoot(PlayState* play, Vec3f* pos, f32 radius) {
     }
 }
 
+// The same, but by looking at what is still there. Two holes close to each other can't be told apart by where they are.
+static void ClearLooseSoot(PlayState* play, Vec3f* pos, f32 radius, s32 first, s32 end) {
+    s32 i;
+    s32 k;
+
+    for (i = first; i < end; i++) {
+        Crater* crater = &sCraters[i];
+        u8 isGone[SPOKES] = { 0 };
+        Vec3f a;
+        Vec3f b;
+        Vec3f normal;
+        f32 length;
+
+        if ((crater->scene != play->sceneId) || (Math_Vec3f_DistXYZ(&crater->pos, pos) > (radius * 1.3f + (crater->radius * 2.4f)))) {
+            continue;
+        }
+        for (k = 0; k < 3; k++) {
+            (&a.x)[k] = crater->vtx[1 + (3 * SPOKES)].v.ob[k] - crater->vtx[1 + (3 * SPOKES) + (SPOKES / 2)].v.ob[k];
+            (&b.x)[k] = crater->vtx[1 + (3 * SPOKES) + (SPOKES / 4)].v.ob[k] - crater->vtx[1 + (3 * SPOKES) + ((SPOKES * 3) / 4)].v.ob[k];
+        }
+        normal.x = (a.y * b.z) - (a.z * b.y);
+        normal.y = (a.z * b.x) - (a.x * b.z);
+        normal.z = (a.x * b.y) - (a.y * b.x);
+        length = sqrtf(SQ(normal.x) + SQ(normal.y) + SQ(normal.z));
+        if (length < 0.01f) {
+            continue;
+        }
+        length = 4.0f / length; // It was made right on top of something.
+        for (k = 1; k < CRATER_VERTS; k++) {
+            Vtx* vtx = &crater->vtx[k];
+            CollisionPoly* poly;
+            Vec3f from;
+            Vec3f to;
+            Vec3f hit;
+            s32 isDrawn;
+            s32 bgId;
+            s32 way;
+
+            if ((vtx->v.cn[3] == 0) || isGone[(k - 1) % SPOKES]) {
+                continue;
+            }
+            for (way = -1; way <= 1; way += 2) { // From both sides, because only the front of a wall is in the way
+                from.x = crater->pos.x + (vtx->v.ob[0] / CRATER_SCALE) + (normal.x * length * way);
+                from.y = crater->pos.y + (vtx->v.ob[1] / CRATER_SCALE) + (normal.y * length * way);
+                from.z = crater->pos.z + (vtx->v.ob[2] / CRATER_SCALE) + (normal.z * length * way);
+                to.x = from.x - (normal.x * length * way * 2.0f);
+                to.y = from.y - (normal.y * length * way * 2.0f);
+                to.z = from.z - (normal.z * length * way * 2.0f);
+                if (Surface_LineTest(play, &from, &to, &hit, &poly, &bgId, false, &isDrawn) && isDrawn) {
+                    break;
+                }
+            }
+            isGone[(k - 1) % SPOKES] = way > 1;
+        }
+        ClearSpokes(crater, isGone);
+    }
+}
+
 // The hole it was around got filled up again.
 void Destruction_DropSoot(s32 scene, Vec3f* pos, f32 radius) {
     s32 i;
@@ -3266,6 +3324,13 @@ typedef struct {
 static Job sJobs[MAX_JOBS];
 static s32 sJobCount;
 
+// Not random, or every player would get another hole.
+static f32 GetSize(const Vec3f* pos) {
+    u32 hash = ((u32)(s32)(pos->x * 0.25f) * 73856093U) ^ ((u32)(s32)(pos->z * 0.25f) * 83492791U);
+
+    return 0.92f + ((((hash >> 7) ^ hash) % 100) * 0.0016f);
+}
+
 static s32 CarveNear(PlayState* play, Job* job) {
     CollisionPoly wall;
     Vec3f* pos = &job->pos;
@@ -3273,7 +3338,7 @@ static s32 CarveNear(PlayState* play, Job* job) {
     Vec3f hit;
     Vec3f normal;
     s32 material;
-    f32 radius = (isBig ? 74.0f : 46.0f) * RandRange(0.92f, 1.08f);
+    f32 radius = (isBig ? 74.0f : 46.0f) * GetSize(&job->pos);
 
     if (!Carve_IsEnabled() || !FindNearWall(play, pos, isBig ? 80.0f : 54.0f, &hit, &wall)) {
         return false;
@@ -3300,7 +3365,7 @@ static s32 CarveGround(PlayState* play, Vec3f* pos, Job* job) {
     s32 material = job->material;
     s32 isBig = job->isBig;
     Vec3f normal;
-    f32 radius = (isBig ? 72.0f : 48.0f) * RandRange(0.92f, 1.08f);
+    f32 radius = (isBig ? 72.0f : 48.0f) * GetSize(&job->pos);
 
     if (!Carve_IsEnabled()) {
         return false;
@@ -3383,6 +3448,29 @@ static void DoSoot(PlayState* play, Job* job) {
     }
 }
 
+// The way to another area is black, and drawn as nothing at all. Bricks, dirt and a hole would hang in there.
+static s32 IsInWayOut(PlayState* play, Vec3f* pos) {
+    s32 i;
+
+    for (i = 0; i < 17; i++) {
+        f32 dist = (i == 16) ? 0.0f : (i & 8) ? 130.0f : 70.0f;
+        Vec3f at = *pos;
+        CollisionPoly* poly;
+        s32 bgId;
+        f32 floorY;
+
+        at.x += Math_SinS(i * 0x2000) * dist;
+        at.y += 30.0f;
+        at.z += Math_CosS(i * 0x2000) * dist;
+        floorY = BgCheck_EntityRaycastFloor3(&play->colCtx, &poly, &bgId, &at);
+        if ((floorY > (pos->y - 120.0f)) && (bgId == BGCHECK_SCENE) &&
+            (SurfaceType_GetSceneExitIndex(&play->colCtx, poly, bgId) != 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void DoStep(PlayState* play, Job* job) {
     switch (job->step++) {
         case JOB_WALL:
@@ -3396,6 +3484,7 @@ static void DoStep(PlayState* play, Job* job) {
         case JOB_WALL_SOOT:
         case JOB_GROUND_SOOT:
             AddSoot(play, &job->hole, &job->holePoly, job->holeRadius);
+            ClearLooseSoot(play, &job->hole, job->holeRadius, 0, MAX_CRATERS);
             break;
 
         case JOB_GROUND:
@@ -3429,6 +3518,25 @@ static void RunJobs(PlayState* play) {
     }
 }
 
+// Once more after a while, because holes and rubble of other players come later. Nothing can stay in the air.
+#define SWEEP_WAIT 60
+static s32 sSweep;
+
+static void Sweep(PlayState* play) {
+    Vec3f* pos = &GET_PLAYER(play)->actor.world.pos;
+
+    if ((sSweep == 0) || (sJobCount > 0)) {
+        return;
+    }
+    sSweep--;
+    if (sSweep < MAX_CRATERS) {
+        ClearLooseSoot(play, pos, EVERYWHERE, sSweep, sSweep + 1);
+    }
+    if (sSweep == 0) {
+        AddSettle(pos, EVERYWHERE * 0.5f, 0);
+    }
+}
+
 static void OnExplosion(PlayState* play, Vec3f* pos, s32 isBig) {
     static Job sJob;
     s32 count;
@@ -3436,11 +3544,15 @@ static void OnExplosion(PlayState* play, Vec3f* pos, s32 isBig) {
 
     // First, or there would be a crater on something that isn't there anymore.
     BreakNear(play, pos, isBig ? 105.0f : 70.0f, 100.0f, 14.0f);
+    if (IsInWayOut(play, pos)) {
+        return;
+    }
 
     bzero(&sJob, sizeof(sJob));
     sJob.pos = *pos;
     sJob.isBig = isBig;
     sJob.step = JOB_WALL;
+    sSweep = SWEEP_WAIT;
     FindGround(play, &sJob);
     if (sJobCount < MAX_JOBS) {
         sJobs[sJobCount++] = sJob;
@@ -3731,6 +3843,7 @@ void Destruction_Learn(PlayState* play, MemoryKind kind, void* data, s32 bytes) 
     if (!sIsReady) {
         ClearMarks();
     }
+    sSweep = SWEEP_WAIT;
     if ((kind == MEM_BREAK) && MEM_IS(BreakNews, bytes)) {
         BreakNews* news = data;
 
@@ -3912,6 +4025,7 @@ void Destruction_Update(PlayState* play) {
         CheckContact(play, player);
         Carve_Update(play); // Something that broke may have put everything back.
         RunJobs(play);
+        Sweep(play);
         if (sJobCount == 0) {
             RunSettles(play);
         }

@@ -1070,6 +1070,10 @@ void Reactions_AlarmLater(Actor* victim) {
     sLatePos = victim->world.pos;
 }
 
+s32 Reactions_HasAlarm(void) {
+    return sLateVictim != NULL;
+}
+
 void Reactions_UpdateAlarm(PlayState* play, Player* player) {
     if (sLateVictim != NULL) {
         AlarmAt(play, player, sLateVictim, &sLatePos); // Only compared, because they can be gone by now
