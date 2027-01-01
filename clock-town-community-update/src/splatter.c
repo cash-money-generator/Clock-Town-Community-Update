@@ -18,6 +18,9 @@
 #define MAX_PALE 260
 #define MAX_WALL_SPOTS 48
 #define DROP_ID 0x00F1EC00U
+#define BATCH_ID 0x4C7E0000
+#define SPLAT_ID 0x4C7E1000
+#define SHINE_ID 0x4C7E2000
 #define DRY_START 2700.0f // Time of the clock before it gets darker, about an hour
 #define DRY_TIME 9000.0f
 #define WASH_FRAMES 1500.0f
@@ -682,6 +685,7 @@ static void DrawDried(PlayState* play, f32 brightness, DrawPass pass) {
                 SetColors(play, isInside ? INSIDE_SHADE : FULL_SHADE, brightness, dry / 12.0f, wash / 12.0f);
             }
         }
+        POLY_OPA_DISP = FocusView_Still(POLY_OPA_DISP, BATCH_ID + i);
         gSPMatrix(POLY_OPA_DISP++, sBatchMtx[i], G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
         if (batch->isClosed) {
             gSPDisplayList(POLY_OPA_DISP++, batch->allDL[isInside]);
@@ -1985,6 +1989,7 @@ static void DrawShine(PlayState* play, f32 brightness) {
         Matrix_Translate(pos.x + ((eye->x - pos.x) * 0.0065f), pos.y + ((eye->y - pos.y) * 0.0065f),
                          pos.z + ((eye->z - pos.z) * 0.0065f), MTXMODE_NEW);
         Matrix_Scale(1.0f / BATCH_SCALE, 1.0f / BATCH_SCALE, 1.0f / BATCH_SCALE, MTXMODE_APPLY);
+        POLY_OPA_DISP = FocusView_Still(POLY_OPA_DISP, SHINE_ID + i);
         MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, play->state.gfxCtx);
         gSPVertex(POLY_OPA_DISP++, vtx, count, 0);
         for (k = 0; k < SHINE_POINTS; k++) {
@@ -2041,6 +2046,7 @@ static void DrawRainRings(PlayState* play, f32 brightness) {
 static void DrawFresh(PlayState* play, f32 brightness, DrawPass pass) {
     s32 isInside = pass == PASS_INSIDE;
     s32 shape = -1;
+    s32 drawn = 0;
     s32 i;
 
     OPEN_DISPS(play->state.gfxCtx);
@@ -2084,6 +2090,9 @@ static void DrawFresh(PlayState* play, f32 brightness, DrawPass pass) {
         if (splat->shape != shape) {
             shape = splat->shape;
             gSPDisplayList(POLY_OPA_DISP++, GetPicture(shape, isInside));
+        }
+        if ((drawn++ % 16) == 0) {
+            POLY_OPA_DISP = FocusView_Still(POLY_OPA_DISP, SPLAT_ID + (drawn / 16));
         }
         gSPMatrix(POLY_OPA_DISP++, sSplatMtx[i], G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
         gSPDisplayList(POLY_OPA_DISP++, sShapeDL);

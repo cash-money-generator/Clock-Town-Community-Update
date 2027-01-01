@@ -568,6 +568,7 @@ void Feral_Reset(void);
 s32 Feral_BounceOffWalls(PlayState* play, Vec3f* prev, Vec3f* pos, Vec3f* velocity);
 
 // A temporary camera, shared by executions and driving
+Gfx* FocusView_Still(Gfx* gfx, u32 id);
 void FocusView_Begin(PlayState* play);
 void FocusView_End(PlayState* play);
 void FocusView_BeforeMtx(void);

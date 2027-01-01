@@ -13,6 +13,15 @@ static Vec3f sFocus;
 static s32 sIsSaved;
 static MtxF sSavedMtx;
 
+// For what stays where it is. The renderer compares everything that looks alike with each other, to find out what moved where.
+// With hundreds of stains or stones that is a lot of work for nothing. It doesn't compare those with a different id.
+// This takes the place of the group around it.
+Gfx* FocusView_Still(Gfx* gfx, u32 id) {
+    gEXMatrixGroupSimple(gfx++, id, G_EX_NOPUSH, G_MTX_MODELVIEW, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP,
+                         G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_ORDER_LINEAR, G_EX_EDIT_NONE);
+    return gfx;
+}
+
 static Gfx* PushView(Gfx* gfx, View* view, Mtx* viewing, s32 isSmooth) {
     u32 component = isSmooth ? G_EX_COMPONENT_INTERPOLATE : G_EX_COMPONENT_SKIP;
 

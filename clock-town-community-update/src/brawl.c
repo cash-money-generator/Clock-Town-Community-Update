@@ -126,6 +126,7 @@ static s32 sLastPress; // Updates since then
 #define SPINS 5
 #define SPIN_REACH 150.0f
 #define SPARED_HEALTH 20
+#define CHASE_TIME 30
 
 static s32 sSpin; // Updates since it started, or 0
 static s32 sSpinsLeft;
@@ -135,6 +136,7 @@ static f32 sSpinSpeed;
 static Actor* sJuggled;
 static Actor* sSpared; // An enemy who would be dead already, but not before the last kick or the ground
 static s32 sJuggledPeer = -1; // The same for another player, whose own game moves him
+static s32 sJuggledPeerTime; // He doesn't go after them for longer than this without hitting them again.
 
 // The jump attack starts with a backflip. His feet kick whoever is in front of him up with it, and the kick that comes after
 // it brings them down again.
@@ -714,6 +716,7 @@ static void OnHit(PlayState* play, Player* player, Actor* actor, ColliderElement
             for (peer = 0; peer < LINK_PEERS; peer++) {
                 if (Link_GetFriend(peer) == (Player*)actor) {
                     sJuggledPeer = peer;
+                    sJuggledPeerTime = CHASE_TIME;
                 }
             }
         }
@@ -1494,6 +1497,12 @@ void Brawl_PreUpdate(PlayState* play) {
 
     if (player == NULL) {
         return;
+    }
+    // The dead can't be hit anymore, so the kick that ends it would never come. He'd hang in the air above them until they
+    // are back.
+    if ((sJuggledPeer >= 0) && ((--sJuggledPeerTime <= 0) || (Link_GetFriend(sJuggledPeer) == NULL) ||
+                                Vest_IsFriendDead(sJuggledPeer) || Vest_IsFriendBlownUp(sJuggledPeer))) {
+        sJuggledPeer = -1;
     }
     UpdatePushes(play);
     UpdateLifted(play, player);

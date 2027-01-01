@@ -23,6 +23,10 @@
 #define RINGS 5
 #define CRATER_VERTS (1 + (SPOKES * RINGS))
 #define CRATER_SCALE 16.0f
+#define CRATER_MTX_ID 0x4C7A0000
+#define HOLE_MTX_ID 0x4C7B0000
+#define RUBBLE_MTX_ID 0x4C7C0000
+#define DEBRIS_MTX_ID 0x4C7D0000
 #define MAX_DEBRIS 260
 #define MAX_BLASTS 12
 
@@ -383,6 +387,7 @@ typedef struct {
     u8 isResting;
     u8 isChip; // Too small and too short to bump into anything
     u8 gloss;  // How much it glints
+    u8 generation;
 } Debris;
 
 static Debris sDebris[MAX_DEBRIS];
@@ -645,6 +650,7 @@ static Debris* AddDebris(Vec3f* pos, Vec3f* velocity, s32 material, f32 size, s3
     debris->isResting = false;
     debris->isChip = isChip;
     debris->gloss = 0;
+    debris->generation++;
     return debris;
 }
 
@@ -1018,6 +1024,29 @@ static void DeepenCrater(PlayState* play, Crater* crater, s32 side) {
             crater->deep[side][i].v.ob[k] += (s16)((&to.x)[k] * shift * CRATER_SCALE);
         }
     }
+}
+
+// Another one in the same place in the list isn't the same one, so it shouldn't glide from there to here. The height is left
+// out, because rubble falls.
+static u32 GetPlaceId(u32 id, s32 index, const Vec3f* pos) {
+    return id + (index * 0x100) + (((s32)pos->x + ((s32)pos->z * 7)) & 0xFF);
+}
+
+// The middle of a crater and the bottom of a bullet hole only follow the camera 20 times a second. Without this they stutter
+// on a screen that shows more pictures than that, while everything around them moves smoothly.
+static void StartSmooth(PlayState* play, u32 id) {
+
+    OPEN_DISPS(play->state.gfxCtx);
+    gEXMatrixGroupSimple(POLY_OPA_DISP++, id, G_EX_PUSH, G_MTX_MODELVIEW, G_EX_COMPONENT_INTERPOLATE,
+                         G_EX_COMPONENT_INTERPOLATE, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_INTERPOLATE, G_EX_COMPONENT_SKIP,
+                         G_EX_ORDER_LINEAR, G_EX_EDIT_NONE);
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
+static void EndSmooth(PlayState* play) {
+    OPEN_DISPS(play->state.gfxCtx);
+    gEXPopMatrixGroup(POLY_OPA_DISP++, G_MTX_MODELVIEW);
+    CLOSE_DISPS(play->state.gfxCtx);
 }
 
 static Crater* GetCrater(PlayState* play, Vec3f* pos, f32* radius) {
@@ -4207,6 +4236,7 @@ static void DrawPieces(PlayState* play, Rubble* rubble, const Vec3f* pos) {
 }
 
 static void DrawRemains(PlayState* play, u8 light) {
+    u32 id;
     s32 isStone;
     s32 k;
     s32 i;
@@ -4222,15 +4252,28 @@ static void DrawRemains(PlayState* play, u8 light) {
                         G_TX_NOLOD, G_TX_NOLOD);
     gDPSetCombineLERP(POLY_OPA_DISP++, TEXEL0, 0, SHADE, 0, 0, 0, 0, 1, COMBINED, 0, PRIMITIVE, 0, 0, 0, 0, COMBINED);
     gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, light, light, light, 255);
+    gEXMatrixGroupNoInterpolate(POLY_OPA_DISP++, G_EX_PUSH, G_MTX_MODELVIEW, G_EX_EDIT_NONE);
     for (isStone = 0; isStone < 2; isStone++) {
         for (i = 0; i < MAX_RUBBLE; i++) {
             Rubble* rubble = &sRubble[i];
             Vec3f pos = rubble->pos;
 
+            if ((rubble->scene != play->sceneId) || (rubble->isStone != isStone)) {
+                continue;
+            }
             pos.y += rubble->drop;
-            if ((rubble->scene == play->sceneId) && (rubble->isStone == isStone) &&
-                LoadNearerMatrix(play, &pos, rubble->radius, RUBBLE_SCALE, 2600.0f, 1.0f)) {
-                DrawPieces(play, rubble, &pos);
+            id = GetPlaceId(RUBBLE_MTX_ID, i, &rubble->pos);
+            if ((rubble->falling != 0) || (rubble->drop != 0.0f)) {
+                StartSmooth(play, id);
+                if (LoadNearerMatrix(play, &pos, rubble->radius, RUBBLE_SCALE, 2600.0f, 1.0f)) {
+                    DrawPieces(play, rubble, &pos);
+                }
+                EndSmooth(play);
+            } else {
+                POLY_OPA_DISP = FocusView_Still(POLY_OPA_DISP, id);
+                if (LoadNearerMatrix(play, &pos, rubble->radius, RUBBLE_SCALE, 2600.0f, 1.0f)) {
+                    DrawPieces(play, rubble, &pos);
+                }
             }
         }
         if (!isStone) {
@@ -4269,12 +4312,22 @@ static void DrawRemains(PlayState* play, u8 light) {
         Matrix_RotateXS(debris->rot.x, MTXMODE_APPLY);
         Matrix_Scale(debris->size.x * scale, debris->size.y * scale, debris->size.z * scale, MTXMODE_APPLY);
         glint = (debris->gloss != 0) ? GetGlint(play, debris, dx, dy, dz) : 0.0f;
+        id = DEBRIS_MTX_ID + ((debris - sDebris) * 2) + (debris->generation & 1);
+        if (debris->isResting && (debris->life > 15)) {
+            POLY_OPA_DISP = FocusView_Still(POLY_OPA_DISP, id);
+        } else {
+            gEXMatrixGroupDecomposed(POLY_OPA_DISP++, id, G_EX_NOPUSH, G_MTX_MODELVIEW, G_EX_COMPONENT_INTERPOLATE,
+                                     G_EX_COMPONENT_INTERPOLATE, G_EX_COMPONENT_INTERPOLATE, G_EX_COMPONENT_SKIP,
+                                     G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_ORDER_LINEAR,
+                                     G_EX_EDIT_NONE);
+        }
         gDPPipeSync(POLY_OPA_DISP++);
         gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, LERPIMP((debris->color.r * light) >> 8, 255, glint),
                         LERPIMP((debris->color.g * light) >> 8, 255, glint), LERPIMP((debris->color.b * light) >> 8, 255, glint), 255);
         MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, play->state.gfxCtx);
         gSPDisplayList(POLY_OPA_DISP++, sDebrisDLs[debris->shape]);
     }
+    gEXPopMatrixGroup(POLY_OPA_DISP++, G_MTX_MODELVIEW);
     gSPSetGeometryMode(POLY_OPA_DISP++, G_CULL_BACK | G_LIGHTING);
     CLOSE_DISPS(play->state.gfxCtx);
 }
@@ -4307,9 +4360,11 @@ void Destruction_DrawOverBlood(PlayState* play) {
             gDPSetRenderMode(POLY_OPA_DISP++, G_RM_PASS, G_RM_ZB_XLU_SURF2);
             isReady = true;
         }
+        StartSmooth(play, GetPlaceId(CRATER_MTX_ID, MAX_CRATERS + i, &crater->pos));
         if (LoadNearerMatrix(play, &crater->pos, crater->radius * 2.0f, CRATER_SCALE, 2600.0f, 0.995f)) {
             gSPDisplayList(POLY_OPA_DISP++, crater->dl[sHoleSide]);
         }
+        EndSmooth(play);
     }
     if (isReady) {
         gDPPipeSync(POLY_OPA_DISP++);
@@ -4360,20 +4415,29 @@ void Destruction_Draw(PlayState* play) {
         for (i = 0; i < MAX_CRATERS; i++) {
             Crater* crater = &sCraters[i];
 
-            if ((crater->scene == play->sceneId) &&
-                LoadNearerMatrix(play, &crater->pos, crater->radius * 2.0f, CRATER_SCALE, 2600.0f, 0.995f)) {
+            if (crater->scene != play->sceneId) {
+                continue;
+            }
+            StartSmooth(play, GetPlaceId(CRATER_MTX_ID, i, &crater->pos));
+            if (LoadNearerMatrix(play, &crater->pos, crater->radius * 2.0f, CRATER_SCALE, 2600.0f, 0.995f)) {
                 DeepenCrater(play, crater, sHoleSide);
                 gSPDisplayList(POLY_OPA_DISP++, crater->dl[sHoleSide]);
             }
+            EndSmooth(play);
         }
         gSPClearGeometryMode(POLY_OPA_DISP++, G_CULL_BACK);
         for (i = 0; i < MAX_HOLE_GROUPS; i++) {
             HoleGroup* group = &sHoles[i];
 
-            if ((group->scene == play->sceneId) && LoadNearerMatrix(play, &group->origin, group->radius, HOLE_SCALE, 1500.0f, 0.995f)) {
+            if (group->scene != play->sceneId) {
+                continue;
+            }
+            StartSmooth(play, GetPlaceId(HOLE_MTX_ID, i, &group->origin));
+            if (LoadNearerMatrix(play, &group->origin, group->radius, HOLE_SCALE, 1500.0f, 0.995f)) {
                 MoveBottoms(play, group, sHoleSide);
                 gSPDisplayList(POLY_OPA_DISP++, group->dl[sHoleSide]);
             }
+            EndSmooth(play);
         }
         gEXPopMatrixGroup(POLY_OPA_DISP++, G_MTX_MODELVIEW);
         gDPPipeSync(POLY_OPA_DISP++);
